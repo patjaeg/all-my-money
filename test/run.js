@@ -583,6 +583,31 @@ test('the window page comes from app://bundle with the file-protocol fuse off', 
   assert.deepStrictEqual((files.match(/^  '([^']+)':/gm) || []).map((l) => l.trim().slice(1, -2)).sort(), ['/calc.js', '/renderer/app.js', '/renderer/index.html', '/renderer/style.css']);
 });
 
+test('the signing script refuses a key the app does not trust and checks its own signature', () => {
+  const nodeCrypto = require('crypto');
+  const tool = require('../tools/sign-release.js');
+  const appSig = require('../src/updatesig');
+  const spki = (pub) => pub.export({ format: 'der', type: 'spki' }).toString('base64');
+  const a = nodeCrypto.generateKeyPairSync('ed25519'), b = nodeCrypto.generateKeyPairSync('ed25519'), other = nodeCrypto.generateKeyPairSync('ed25519');
+  const keys = [{ id: 'main', spki: spki(a.publicKey) }, { id: 'backup', spki: spki(b.publicKey) }];
+  const f = { version: '1.2.0', file: 'All-My-Money-Setup-1.2.0.exe', size: 1000, sha512: 'abc==' };
+  const text = tool.manifest(f);
+  assert.strictEqual(text, appSig.manifest(f), 'same bytes as the app');
+  const sign = (k) => nodeCrypto.sign(null, Buffer.from(text, 'utf8'), k).toString('base64');
+  for (const k of [a.privateKey, b.privateKey]) {
+    const sig = sign(k);
+    assert.strictEqual(tool.checkSigned({ key: k, keys, text, sig, ...f }), null);
+    assert.strictEqual(appSig.verifyRelease({ manifestText: text, sigB64: sig, keys, file: { name: f.file, size: f.size, sha512: f.sha512 }, version: '1.2.0', current: '1.1.0' }), null, 'the app accepts what the script lets through');
+  }
+  assert.match(tool.checkSigned({ key: other.privateKey, keys, text, sig: sign(other.privateKey), ...f }), /isn't one of the app's keys/);
+  assert.match(tool.checkSigned({ key: a.privateKey, keys, text, sig: sign(b.privateKey).replace(/^./, (c) => (c === 'A' ? 'B' : 'A')), ...f }), /didn't verify/);
+  assert.match(tool.checkSigned({ key: a.privateKey, keys, text, sig: sign(a.privateKey), ...f, size: 999 }), /doesn't match this installer/);
+  assert.throws(() => tool.parseKeys('{"keys":[]}'), /holds no keys/);
+  const rsa = nodeCrypto.generateKeyPairSync('rsa', { modulusLength: 1024 });
+  assert.throws(() => tool.parseKeys(JSON.stringify({ keys: [{ id: 'x', spki: spki(rsa.publicKey) }] })), /not an Ed25519/);
+  assert.strictEqual(tool.parseKeys(JSON.stringify({ keys })).length, 2);
+});
+
 test('update-keys.json holds only Ed25519 public keys', () => {
   const nodeCrypto = require('crypto');
   const { keys } = require('../src/update-keys.json');
