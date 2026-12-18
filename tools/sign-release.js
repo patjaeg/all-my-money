@@ -92,8 +92,11 @@ async function sign(tag, backupFile) {
     const exes = fs.readdirSync(dir).filter((f) => f.endsWith('.exe'));
     if (exes.length !== 1) die('expected one installer in the draft.');
     const file = exes[0], fp = path.join(dir, file);
-    // GitHub's attestation is what shows the file came from this repository's own workflow.
-    const att = run('gh', ['attestation', 'verify', fp, '--repo', REPO]);
+    // GitHub's attestation is what shows the file came from this repository's own release workflow, run from this
+    // exact version tag on GitHub's own machines.
+    const att = run('gh', ['attestation', 'verify', fp, '--repo', REPO,
+      '--signer-workflow', 'github.com/' + REPO + '/.github/workflows/release.yml',
+      '--source-ref', 'refs/tags/' + tag, '--deny-self-hosted-runners']);
     if (att.status !== 0) die("GitHub couldn't confirm this installer was built by your repository's workflow. Don't sign it.");
     const buf = fs.readFileSync(fp);
     const sha512 = crypto.createHash('sha512').update(buf).digest('base64');

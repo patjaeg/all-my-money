@@ -431,3 +431,116 @@ test('BUG-E1 (Blockscout) a fake USDT that trades at a fraction of a cent is val
   const t = walletTotal(r.holdings, { tether: 1 });
   assert.ok(t < 1000, 'Blockscout prices it at $50 in total, the app counts $' + t);
 });
+
+/* ================= round 3: fixes for E1 and E2, and update signatures ================= */
+test('E1 a real USDC contract on the list still counts at $1, and the same ticker at another contract does not', async () => {
+  reset();
+  const REAL = '0xA0b86991c6218b36c1d19d4a2e9eB0cE3606eB48'; // Ethereum USDC, a public contract
+  on((u) => u.includes('eth.blockscout.com') && u.endsWith('/token-balances'), [
+    { value: String(1000n * 10n ** 6n), token: { type: 'ERC-20', symbol: 'USDC', name: 'USD Coin', decimals: '6', exchange_rate: '1.0', address_hash: REAL } },
+    { value: String(1000n * 10n ** 6n), token: { type: 'ERC-20', symbol: 'USDC', name: 'USD Coin', decimals: '6', exchange_rate: '1.0', address_hash: '0x' + '8'.repeat(40) } }
+  ]);
+  on((u) => u.includes('blockscout') || u.includes('optimism.io'), { __status: 404, body: {} });
+  const r = await crypto.evmBlockscout(EVM);
+  const S = wallet(r.holdings);
+  assert.strictEqual(Calc.totals(S, { 'usd-coin': 1 }, { px: { 'usd-coin': 1 } }).total, 1000);
+  const U = Calc.unpricedHoldings(S, { 'usd-coin': 1 }, { px: { 'usd-coin': 1 } });
+  assert.strictEqual(U.length, 1);
+  assert.ok(U[0].key.endsWith('8'.repeat(40)));
+});
+
+test('E1 a listed coin whose own price is far from the real one is treated as a copy', () => {
+  const COPY = { kind: 'crypto', key: 'hl:spot:HYPE', sym: 'HYPE', qty: 100, price: 3, usd: 300, cg: 'hyperliquid' };
+  const S = wallet([COPY]);
+  const v = { px: { hyperliquid: 30 } };
+  assert.strictEqual(Calc.totals(S, { hyperliquid: 30 }, v).total, 0);
+  assert.match(Calc.unpricedHoldings(S, { hyperliquid: 30 }, v)[0].reason, /copy|match/i);
+  // Within the band it counts at the live price.
+  assert.strictEqual(Calc.totals(wallet([{ ...COPY, price: 29 }]), { hyperliquid: 30 }, v).total, 3000);
+});
+
+test('E2 an Alchemy network error keeps that network\u2019s last values', async () => {
+  reset();
+  on((u) => u.includes('alchemy.com'), (u, b) => ({ data: { tokens: [] }, error: b.addresses[0].networks.includes('arb-mainnet') ? { partialErrors: [{ network: 'arb-mainnet', message: 'timeout' }] } : undefined }));
+  const r = await crypto.evmAlchemy(EVM, 'made-up-key');
+  assert.ok(r.warn.includes('Arbitrum'));
+  const kept = carryForward([{ key: 'arb-mainnet:native', usd: 12000 }, { key: 'eth-mainnet:native', usd: 50 }], r.holdings, r.failed || [], 1, true);
+  assert.deepStrictEqual(kept.holdings.map((h) => h.key), ['arb-mainnet:native'], 'Arbitrum kept stale; Ethereum read fine and holds nothing now');
+});
+
+test('E2 a HyperEVM read that fails keeps the last HYPE balance there', async () => {
+  reset();
+  on((u) => u.includes('rpc.hyperliquid.xyz'), DOWN);
+  on((u) => u.includes('blockscout') || u.includes('optimism.io'), { __status: 404, body: {} });
+  hlMock({ ...patLike(), spotClearinghouseState: { balances: [] }, clearinghouseState: { marginSummary: { accountValue: '0' } }, delegatorSummary: null, userVaultEquities: [], portfolio: null });
+  const r = await crypto.readWallet({ chain: 'evm', addr: EVM });
+  const kept = carryForward([{ key: 'hyperevm:native', usd: 300 }], r.holdings, r.failed || [], 1, true);
+  assert.ok(kept.holdings.some((h) => h.key === 'hyperevm:native' && h.stale));
+});
+
+test('updates: only a manifest signed with a listed key, for this app, a newer version and this exact file, is accepted', () => {
+  const nodeCrypto = require('node:crypto');
+  const sig = require(path.join(ROOT, 'src/updatesig'));
+  const { publicKey, privateKey } = nodeCrypto.generateKeyPairSync('ed25519'); // made up for the test
+  const other = nodeCrypto.generateKeyPairSync('ed25519');
+  const keys = [{ spki: publicKey.export({ type: 'spki', format: 'der' }).toString('base64') }];
+  const file = { name: 'All-My-Money-Setup-1.2.0.exe', size: 1234, sha512: 'abc' };
+  const mk = (o = {}) => sig.manifest({ version: '1.2.0', file: file.name, size: 1234, sha512: 'abc', ...o });
+  const sign = (t, k = privateKey) => nodeCrypto.sign(null, Buffer.from(t), k).toString('base64');
+  const v = (manifestText, sigB64, extra = {}) => sig.verifyRelease({ manifestText, sigB64, keys, file, version: '1.2.0', current: '1.1.0', ...extra });
+  assert.strictEqual(v(mk(), sign(mk())), null);
+  assert.ok(v(mk(), sign(mk(), other.privateKey)), 'another key is refused');
+  assert.ok(v(mk(), sign(mk()), { keys: [] }), 'no key: every update refused');
+  assert.ok(v(mk(), ''), 'no signature refused');
+  assert.ok(v(mk({ sha512: 'zzz' }), sign(mk({ sha512: 'zzz' }))), 'checksum must match the file');
+  assert.ok(v(mk({ size: 1 }), sign(mk({ size: 1 }))), 'size must match');
+  assert.ok(v(mk(), sign(mk()), { current: '1.2.0' }), 'same version refused');
+  assert.ok(v(mk({ version: '1.0.0' }), sign(mk({ version: '1.0.0' })), { version: '1.0.0' }), 'downgrade refused');
+  const tampered = mk().replace('1234', '1235');
+  assert.ok(v(tampered, sign(mk())), 'edited manifest refused');
+});
+
+test('rows saved by an older version: a ticker-priced token is $0 until re-read; coins, BTC, ZEC and Hyperliquid rows still count', () => {
+  const old = (key, sym, cg, qty, usd) => ({ kind: 'crypto', key, sym, cg, qty, usd }); // no pv: saved before 1.1.0
+  const px = { tether: 1, ethereum: 3000, bitcoin: 100000, zcash: 50, hyperliquid: 30 };
+  const S = wallet([
+    old('Ethereum:0x' + '9'.repeat(40), 'USDT', 'tether', 5e6, 0), // fake USDT saved by 1.0.x
+    old('Ethereum:native', 'ETH', 'ethereum', 1, 0),
+    old('btc:bc1made-up', 'BTC', 'bitcoin', 0.1, 0),
+    old('zec:shielded', 'ZEC', 'zcash', 10, 0),
+    old('hl:staked', 'HYPE', 'hyperliquid', 100, 0)
+  ]);
+  const t = Calc.totals(S, px, { px }).total;
+  assert.ok(near(t, 3000 + 10000 + 500 + 3000, 1e-6), 'total ' + t);
+  // A fresh read (pv 2) of a real listed contract counts again.
+  assert.strictEqual(Calc.totals(wallet([{ ...old('Ethereum:0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', 'USDC', 'usd-coin', 10, 10), pv: 2 }]), { 'usd-coin': 1 }, {}).total, 10);
+});
+
+test('redirects: refused everywhere except one hop from this app\u2019s GitHub release files to GitHub\u2019s file host', async () => {
+  const { req } = require(path.join(ROOT, 'src/net'));
+  const saved = http.fetch;
+  const seen = [];
+  const resp = (status, body, loc) => ({ ok: status < 400, status, headers: { get: (k) => (k.toLowerCase() === 'location' ? loc : null) }, text: async () => body });
+  const REL = 'https://github.com/patjaeg/all-my-money/releases/download/v1.2.0/All-My-Money-Setup-1.2.0.exe.manifest.json';
+  const ASSET = 'https://release-assets.githubusercontent.com/github-production-release-asset/123/abc';
+  http.fetch = async (u, o) => {
+    seen.push({ u, o });
+    if (u === REL) return resp(302, '', ASSET);
+    if (u === ASSET) return resp(200, '{"ok":1}');
+    if (u.includes('coingecko')) return resp(301, '', 'https://evil.example/x');
+    if (u.includes('plaid.com')) return resp(307, '', 'https://evil.example/steal');
+    return resp(404, '');
+  };
+  try {
+    assert.strictEqual(await req(REL, { raw: true }), '{"ok":1}');
+    const hop = seen.find((s) => s.u === ASSET).o;
+    assert.strictEqual(hop.method, 'GET');
+    assert.ok(!hop.body && !(hop.headers && hop.headers.Authorization), 'the hop carries no body or credentials');
+    assert.ok(seen.every((s) => s.o.redirect === 'manual'), 'every request asks not to follow redirects by itself');
+    await assert.rejects(req(ASSET, { raw: true }), /redirect/i, 'the file host is not allowed as a first request');
+    await assert.rejects(req('https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd'), /Blocked/);
+    seen.length = 0;
+    await assert.rejects(req('https://production.plaid.com/accounts/get', { method: 'POST', json: { secret: 'made-up' } }), /Blocked/);
+    assert.ok(!seen.some((s) => s.u.includes('evil.example')), 'the Plaid secret is never sent on');
+  } finally { http.fetch = saved; }
+});

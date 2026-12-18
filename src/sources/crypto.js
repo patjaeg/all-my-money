@@ -42,7 +42,8 @@ function row(sym, name, qty, price, chain, extra = {}) {
   sym = clean(sym, 'HIDDEN');
   name = clean(name, 'Token name hidden (looks like an ad)');
   const usd = price != null ? qty * price : (extra.usd != null ? extra.usd : null);
-  return { kind: 'crypto', sym: String(sym || '?'), name: name || sym, qty, price: price ?? null, usd: usd ?? 0, chain, cg: cgFor(sym), ...extra };
+  // pv 2: cg was set by contract or mint, not by ticker (see calc.pricing for rows saved before that).
+  return { kind: 'crypto', sym: String(sym || '?'), name: name || sym, qty, price: price ?? null, usd: usd ?? 0, chain, cg: cgFor(sym), pv: 2, ...extra };
 }
 
 /* ---------- Ethereum-style ---------- */

@@ -37,7 +37,10 @@ const RULES = [
   { host: 'lite-api.jup.ag', allow: [['GET', /^\/tokens\/v2\/search$/]] },
   { host: /^(mempool\.space|blockstream\.info)$/, allow: [['GET', new RegExp('^/api/address/' + ADDR + '$')]] },
   // The signed manifest of an update, from this app's own releases only.
-  { host: 'github.com', allow: [['GET', /^\/patjaeg\/all-my-money\/releases\/download\/v\d+\.\d+\.\d+\/[A-Za-z0-9._-]+\.exe\.manifest\.(json|sig)$/]] },
+  { host: 'github.com', follow: true, allow: [['GET', /^\/patjaeg\/all-my-money\/releases\/download\/v\d+\.\d+\.\d+\/[A-Za-z0-9._-]+\.exe\.manifest\.(json|sig)$/]] },
+  // GitHub sends release files from its file host. That host is allowed only as the next hop of a redirect from
+  // the release address above, never as a first request. The files themselves are checked against the signature.
+  { host: /^(objects|release-assets)\.githubusercontent\.com$/, hopOnly: true, allow: [['GET', /^\/github-production-release-asset[A-Za-z0-9/._-]*$/]] },
   { host: 'api.blockchair.com', allow: [['GET', new RegExp('^/zcash/dashboards/address/' + ADDR + '$')]] }
 ];
 const extra = []; // hosts the user set up, such as their own Solana RPC server
@@ -49,13 +52,15 @@ function allowSolanaRpc(url) {
   if (u.protocol !== 'https:') throw new Error('The Solana RPC address must start with https://');
   extra.push({ host: u.hostname, allow: [['POST', /^\/.*$/]], rpc: ['getBalance', 'getTokenAccountsByOwner', 'getProgramAccounts'] });
 }
-function check(url, method, json) {
+const ruleFor = (url) => { const u = new URL(url); return [...RULES, ...extra].find((r) => (typeof r.host === 'string' ? r.host === u.hostname : r.host.test(u.hostname))) || {}; };
+function check(url, method, json, hop = false) {
   let u;
   try { u = new URL(url); } catch { return 'not a web address'; }
   if (u.protocol !== 'https:') return 'not https';
   if (u.username || u.password || u.port) return 'unexpected address form';
   const rule = [...RULES, ...extra].find((r) => (typeof r.host === 'string' ? r.host === u.hostname : r.host.test(u.hostname)));
   if (!rule) return 'host not on the list';
+  if (rule.hopOnly && !hop) return 'host only allowed as a redirect';
   if (!rule.allow.some(([m, p]) => m === method && p.test(u.pathname))) return method + ' ' + u.pathname + ' not allowed';
   if (rule.rpc) {
     const calls = Array.isArray(json) ? json : [json];
@@ -75,13 +80,27 @@ async function req(url, opts = {}) {
   if (form !== undefined) { b = new URLSearchParams(form).toString(); h['Content-Type'] = 'application/x-www-form-urlencoded'; }
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), timeout);
-  let res;
+  // Every redirect is refused, so nothing (a Plaid secret, say) can be sent on to another site, except for this
+  // app's update files on GitHub: those may follow one redirect, a GET to GitHub's own file host, without the
+  // original headers.
+  let res, cur = url;
   try {
-    res = await http.fetch(url, { method, headers: h, body: b, signal: ctl.signal });
-  } catch (e) {
-    const err = new Error(e.name === 'AbortError' ? 'The request timed out' : 'Could not reach ' + new URL(url).host);
-    err.network = true;
-    throw err;
+    for (let hop = 0; ; hop++) {
+      try {
+        res = await http.fetch(cur, hop ? { method: 'GET', headers: { Accept: h.Accept }, redirect: 'manual', signal: ctl.signal } : { method, headers: h, body: b, redirect: 'manual', signal: ctl.signal });
+      } catch (e) {
+        const err = new Error(e.name === 'AbortError' ? 'The request timed out' : 'Could not reach ' + new URL(cur).host);
+        err.network = true;
+        throw err;
+      }
+      if (![301, 302, 303, 307, 308].includes(res.status)) break;
+      const loc = res.headers && res.headers.get && res.headers.get('location');
+      const next = loc ? new URL(loc, cur).toString() : '';
+      const no = !next ? 'redirect with no address' : method !== 'GET' ? 'redirect of a ' + method : hop >= 1 ? 'too many redirects'
+        : !ruleFor(url).follow ? 'redirect from ' + new URL(url).hostname : check(next, 'GET', undefined, true);
+      if (no) { const e = new Error('Blocked a request the app does not make (' + no + ')'); e.blocked = true; throw e; }
+      cur = next;
+    }
   } finally { clearTimeout(t); }
   const text = await res.text();
   if (!res.ok) throw new HttpError(res.status, text, url);

@@ -536,6 +536,55 @@ test('only known contracts and mints are priced as the real coin, and a price fa
   assert.strictEqual(Calc.counts({ ...copy, price: 30000 }, { include: ['hl:spot:UBTC'], px: { bitcoin: 100000 } }), true, 'Pat can still count it by hand');
 });
 
+test('redirects are refused, except one hop from an update file on GitHub to GitHub\u2019s file host', async () => {
+  const net = require('../src/net');
+  const saved = net.http.fetch;
+  const rel = 'https://github.com/patjaeg/all-my-money/releases/download/v1.2.0/All-My-Money-Setup-1.2.0.exe.manifest.json';
+  const asset = 'https://release-assets.githubusercontent.com/github-production-release-asset/123/abc?sp=r&sig=x';
+  const seen = [];
+  const go = (to) => async (u, o) => { seen.push([u, o.headers]); return u === rel ? { status: 302, ok: false, headers: { get: () => to }, text: async () => '' } : { status: 200, ok: true, text: async () => '{"ok":1}' }; };
+  try {
+    net.http.fetch = go(asset);
+    assert.deepStrictEqual(await net.req(rel), { ok: 1 }, 'GitHub release file host followed');
+    assert.strictEqual(seen[1][0], asset);
+    for (const bad of ['https://evil.example/x', 'http://release-assets.githubusercontent.com/github-production-release-asset/1', 'https://api.hyperliquid.xyz/exchange']) {
+      net.http.fetch = go(bad);
+      await assert.rejects(net.req(rel), /Blocked/, bad);
+    }
+    assert.ok(/redirect/.test(net.check(asset, 'GET')), 'the file host is never a first request');
+    net.http.fetch = async () => ({ status: 307, ok: false, headers: { get: () => 'https://api.hyperliquid.xyz/info' }, text: async () => '' });
+    await assert.rejects(net.req('https://api.hyperliquid.xyz/info', { method: 'POST', json: { type: 'meta' } }), /redirect of a POST/);
+    net.http.fetch = async () => ({ status: 302, ok: false, headers: { get: () => asset }, text: async () => '' });
+    await assert.rejects(net.req(rel), /too many redirects/, 'only one hop');
+    // Any other host never follows a redirect, even to a host on the list: a Plaid secret must not be resent.
+    net.http.fetch = async () => ({ status: 307, ok: false, headers: { get: () => 'https://production.plaid.com/accounts/get' }, text: async () => '' });
+    await assert.rejects(net.req('https://api.coingecko.com/api/v3/simple/price'), /redirect from api\.coingecko\.com/);
+    net.http.fetch = async () => ({ status: 302, ok: false, headers: { get: () => 'https://evil.example/' }, text: async () => '' });
+    await assert.rejects(net.req('https://api.coingecko.com/api/v3/simple/price'), /Blocked/);
+  } finally { net.http.fetch = saved; }
+});
+
+test('rows saved by an older version price by ticker only for native coins and Hyperliquid', () => {
+  const old = (key, sym, cg) => ({ kind: 'crypto', sym, qty: 10, price: 1, usd: 10, cg, key });
+  assert.strictEqual(Calc.counts(old('Arbitrum:0xfake', 'USDT', 'tether'), {}), false, 'an old token row with a ticker-based id');
+  assert.strictEqual(Calc.counts(old('Arbitrum:native', 'ETH', 'ethereum'), {}), true);
+  assert.strictEqual(Calc.counts(old('hl:spot:HYPE', 'HYPE', 'hyperliquid'), {}), true);
+  assert.strictEqual(Calc.counts(old('sol:So11111111111111111111111111111111111111112', 'SOL', 'solana'), {}), true);
+  assert.strictEqual(Calc.counts({ ...old('Arbitrum:0xaf88', 'USDC', 'usd-coin'), pv: 2 }, {}), true, 'a new row keeps its contract-based id');
+});
+
+test('update-keys.json holds only Ed25519 public keys', () => {
+  const nodeCrypto = require('crypto');
+  const { keys } = require('../src/update-keys.json');
+  assert.ok(Array.isArray(keys) && keys.length <= 3);
+  for (const k of keys) {
+    assert.deepStrictEqual(Object.keys(k).sort(), ['id', 'spki'], 'only an id and a public key, nothing else');
+    const key = nodeCrypto.createPublicKey({ key: Buffer.from(k.spki, 'base64'), format: 'der', type: 'spki' });
+    assert.strictEqual(key.asymmetricKeyType, 'ed25519');
+    assert.strictEqual(key.type, 'public');
+  }
+});
+
 (async () => {
   let fail = 0;
   for (const [name, fn] of tests) {

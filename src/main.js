@@ -29,6 +29,34 @@ let px = { px: {}, ch: {}, liq: {}, at: 0, err: '' };
 const view = () => ({ hidden: data.prefs.hidden || [], include: data.prefs.include || [], liq: px.liq, px: px.px });
 let lastNotify = {};
 
+// Electron's net.fetch can't hand back a redirect (with redirect: 'manual' it just fails), so net.js would never
+// see where a redirect goes. For 'manual', use net.request, stop at the redirect and return it as a response
+// with its Location header; net.js then checks that address against its list before going on.
+function electronFetch(u, o = {}) {
+  if (o.redirect !== 'manual') return net.fetch(u, o);
+  return new Promise((resolve, reject) => {
+    const r = net.request({ url: u, method: o.method || 'GET', redirect: 'manual', useSessionCookies: false, credentials: 'omit' });
+    for (const [k, v] of Object.entries(o.headers || {})) r.setHeader(k, v);
+    const abort = () => { r.abort(); reject(Object.assign(new Error('aborted'), { name: 'AbortError' })); };
+    if (o.signal) { if (o.signal.aborted) return abort(); o.signal.addEventListener('abort', abort, { once: true }); }
+    r.on('redirect', (status, _m, to) => { r.abort(); resolve(new Response(null, { status, headers: { location: to } })); });
+    r.on('response', (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const headers = new Headers();
+        for (const [k, v] of Object.entries(res.headers || {})) headers.set(k, Array.isArray(v) ? v.join(', ') : String(v));
+        const body = [204, 304].includes(res.statusCode) ? null : Buffer.concat(chunks);
+        resolve(new Response(body, { status: res.statusCode, headers }));
+      });
+      res.on('error', reject);
+    });
+    r.on('error', reject);
+    if (o.body != null) r.write(o.body);
+    r.end();
+  });
+}
+
 /* ---------- storage ---------- */
 function crypt() {
   return {
@@ -554,7 +582,7 @@ app.whenReady().then(() => {
   });
   denyPermissions(session.defaultSession);
   if (SMOKE) return smokeTest();
-  netx.http.fetch = (u, o) => net.fetch(u, o);
+  netx.http.fetch = electronFetch;
   store = createStore(DEMO ? path.join(app.getPath('temp'), 'amm-demo') : app.getPath('userData'), crypt());
   data = DEMO ? demo.data() : store.load();
   if (!DEMO) removeOldSignInData();
