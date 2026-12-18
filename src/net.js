@@ -1,0 +1,92 @@
+// Small HTTP helper. The main process swaps in Electron's net.fetch, which uses Windows' own network settings.
+class HttpError extends Error {
+  constructor(status, body, url) {
+    let msg = 'HTTP ' + status;
+    try {
+      const j = typeof body === 'string' ? JSON.parse(body) : body;
+      const m = j && (j.error_message || j.error_description || j.message || j.error || (j.errors && j.errors[0] && (j.errors[0].detail || j.errors[0].message)));
+      if (m) msg += ': ' + (typeof m === 'string' ? m : JSON.stringify(m));
+    } catch { /* not JSON */ }
+    super(msg);
+    this.status = status;
+    this.body = body;
+    this.url = url;
+  }
+}
+
+const http = { fetch: (...a) => globalThis.fetch(...a) };
+
+/* ---------- allowlist ----------
+   Every request the app makes goes through req(), and req() refuses anything not listed here: https only, fixed
+   hosts, and for each host only the read-only calls the app uses. So the app can't place a trade, move money or
+   send a transaction even if a bug or a tampered setting asked it to. JSON-RPC hosts also have a method list. */
+const ADDR = '[A-Za-z0-9]{20,100}';
+const BLOCKSCOUT_PATH = new RegExp('^/api/v2/addresses/0x[0-9a-fA-F]{40}(/token-balances)?$');
+const RULES = [
+  // Schwab: sign-in tokens, account balances and positions, account nicknames. No orders, no transfers.
+  { host: 'api.schwabapi.com', allow: [['POST', /^\/v1\/oauth\/token$/], ['GET', /^\/trader\/v1\/accounts$/], ['GET', /^\/trader\/v1\/userPreference$/]] },
+  // Plaid: link, read balances, holdings and transactions, and remove a connection.
+  { host: /^(production|sandbox)\.plaid\.com$/, allow: [['POST', /^\/(link\/token\/create|link\/token\/get|item\/public_token\/exchange|item\/remove|accounts\/get|investments\/holdings\/get|transactions\/sync|institutions\/get_by_id)$/]] },
+  { host: 'api.coingecko.com', allow: [['GET', /^\/api\/v3\/(simple\/price|coins\/[a-z0-9-]{1,80}\/market_chart)$/]] },
+  // Hyperliquid's /info is read-only. Its trading endpoint, /exchange, is not listed.
+  { host: 'api.hyperliquid.xyz', allow: [['POST', /^\/info$/]] },
+  { host: 'rpc.hyperliquid.xyz', allow: [['POST', /^\/evm$/]], rpc: ['eth_getBalance'] },
+  { host: /^(eth|base|arbitrum|unichain)\.blockscout\.com$|^explorer\.optimism\.io$/, allow: [['GET', BLOCKSCOUT_PATH]] },
+  { host: 'api.g.alchemy.com', allow: [['POST', /^\/data\/v1\/[A-Za-z0-9_-]{1,100}\/assets\/tokens\/by-address$/]] },
+  { host: 'api.mainnet-beta.solana.com', allow: [['POST', /^\/?$/]], rpc: ['getBalance', 'getTokenAccountsByOwner', 'getProgramAccounts'] },
+  { host: 'lite-api.jup.ag', allow: [['GET', /^\/tokens\/v2\/search$/]] },
+  { host: /^(mempool\.space|blockstream\.info)$/, allow: [['GET', new RegExp('^/api/address/' + ADDR + '$')]] },
+  // The signed manifest of an update, from this app's own releases only.
+  { host: 'github.com', allow: [['GET', /^\/patjaeg\/all-my-money\/releases\/download\/v\d+\.\d+\.\d+\/[A-Za-z0-9._-]+\.exe\.manifest\.(json|sig)$/]] },
+  { host: 'api.blockchair.com', allow: [['GET', new RegExp('^/zcash/dashboards/address/' + ADDR + '$')]] }
+];
+const extra = []; // hosts the user set up, such as their own Solana RPC server
+// The user's own Solana RPC server: the same read-only methods as the public one.
+function allowSolanaRpc(url) {
+  extra.length = 0;
+  if (!url) return;
+  const u = new URL(url);
+  if (u.protocol !== 'https:') throw new Error('The Solana RPC address must start with https://');
+  extra.push({ host: u.hostname, allow: [['POST', /^\/.*$/]], rpc: ['getBalance', 'getTokenAccountsByOwner', 'getProgramAccounts'] });
+}
+function check(url, method, json) {
+  let u;
+  try { u = new URL(url); } catch { return 'not a web address'; }
+  if (u.protocol !== 'https:') return 'not https';
+  if (u.username || u.password || u.port) return 'unexpected address form';
+  const rule = [...RULES, ...extra].find((r) => (typeof r.host === 'string' ? r.host === u.hostname : r.host.test(u.hostname)));
+  if (!rule) return 'host not on the list';
+  if (!rule.allow.some(([m, p]) => m === method && p.test(u.pathname))) return method + ' ' + u.pathname + ' not allowed';
+  if (rule.rpc) {
+    const calls = Array.isArray(json) ? json : [json];
+    if (!calls.length || !calls.every((c) => c && rule.rpc.includes(c.method))) return 'RPC method not allowed';
+  }
+  return '';
+}
+
+async function req(url, opts = {}) {
+  const { method = 'GET', headers = {}, body, json, form, timeout = 25000, raw = false } = opts;
+  const why = check(url, method, json);
+  if (why) { const e = new Error('Blocked a request the app does not make (' + why + ')'); e.blocked = true; throw e; }
+  if (body !== undefined && json === undefined && form === undefined) throw Object.assign(new Error('Blocked a raw request body'), { blocked: true });
+  const h = { Accept: 'application/json', ...headers };
+  let b = body;
+  if (json !== undefined) { b = JSON.stringify(json); h['Content-Type'] = 'application/json'; }
+  if (form !== undefined) { b = new URLSearchParams(form).toString(); h['Content-Type'] = 'application/x-www-form-urlencoded'; }
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), timeout);
+  let res;
+  try {
+    res = await http.fetch(url, { method, headers: h, body: b, signal: ctl.signal });
+  } catch (e) {
+    const err = new Error(e.name === 'AbortError' ? 'The request timed out' : 'Could not reach ' + new URL(url).host);
+    err.network = true;
+    throw err;
+  } finally { clearTimeout(t); }
+  const text = await res.text();
+  if (!res.ok) throw new HttpError(res.status, text, url);
+  if (raw) return text;
+  try { return text ? JSON.parse(text) : null; } catch { return text; }
+}
+
+module.exports = { req, http, HttpError, check, allowSolanaRpc };

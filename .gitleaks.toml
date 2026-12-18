@@ -1,0 +1,93 @@
+# Secret scan rules for this repository: gitleaks' own rules, plus anything that would tie the code to a real
+# person's money. Wallet addresses are public on-chain, but an address in this repo would point at its owner's
+# holdings, so none may be committed. Personal words (names, email) are NOT listed here, because this file is
+# public: keep them in .gitleaks.local.toml (ignored by git) and run `gitleaks git -c .gitleaks.local.toml`.
+title = "All My Money"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "evm-wallet-address"
+description = "Ethereum-style wallet address"
+regex = '''\b0x[0-9a-fA-F]{40}\b'''
+keywords = ["0x"]
+
+[[rules]]
+id = "bitcoin-address"
+description = "Bitcoin address"
+regex = '''\b(bc1[02-9ac-hj-np-z]{11,71}|[13][1-9A-HJ-NP-Za-km-z]{25,33})\b'''
+
+[[rules]]
+id = "zcash-address"
+description = "Zcash address"
+regex = '''\b(t1[1-9A-HJ-NP-Za-km-z]{33}|zs1[0-9a-z]{60,}|u1[0-9a-z]{60,})\b'''
+
+[[rules]]
+id = "solana-address"
+description = "Solana wallet address (base58, 32 to 44 characters)"
+regex = '''\b[1-9A-HJ-NP-Za-km-z]{32,44}\b'''
+entropy = 3.5
+
+[[rules]]
+id = "plaid-credential"
+description = "Plaid client ID, secret or access token"
+regex = '''(?i)(plaid[_.-]?(client[_-]?id|secret)\s*[:=]\s*['"]?[0-9a-f]{24,30}|access-(production|sandbox|development)-[0-9a-f-]{36})'''
+keywords = ["plaid", "access-"]
+
+[[rules]]
+id = "schwab-credential"
+description = "Schwab app key, secret or token"
+regex = '''(?i)(schwab[_.-]?(app[_-]?key|app[_-]?secret|secret|token)\s*[:=]\s*['"]?[A-Za-z0-9@._-]{16,})'''
+keywords = ["schwab"]
+
+[[rules]]
+id = "private-key-pem"
+description = "A private key, such as the update-signing key"
+regex = '''-----BEGIN (ENCRYPTED |EC |)?PRIVATE KEY-----'''
+keywords = ["private key"]
+
+[allowlist]
+description = "Made-up test addresses, well-known public program addresses and public token contracts"
+paths = ['''package-lock\.json''', '''src/assets/''']
+regexes = [
+  '''0xAbCdEf0123456789aBcDeF0123456789AbCdEf01''',
+  '''0x0{38}(01|AB)''',
+  '''DemoWa11etAddressForTests1{15}''',
+  '''bc1qtestaddressq+''',
+  '''t1DemoAddressForTests1+''',
+  '''zs1(demoaddressfortests)+''',
+  '''So11111111111111111111111111111111111111112''',
+  '''Stake11111111111111111111111111111111111111''',
+  '''TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA''',
+  '''TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb''',
+  '''1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa''',
+  # Public token contracts and mints from src/tokens.js. Add each new one here by its exact address, never by path.
+  '''0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48''',
+  '''0xdac17f958d2ee523a2206206994597c13d831ec7''',
+  '''0x6b175474e89094c44da98b954eedeac495271d0f''',
+  '''0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2''',
+  '''0x2260fac5e5542a773aa44fbcfedf7c193bc2c599''',
+  '''0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0''',
+  '''0xae7ab96520de3a18e5e111b5eaab095312d7fe84''',
+  '''0x4c9edd5852cd905f086c759e8383e09bff1e68b3''',
+  '''0x808507121b80c02388fad14726482e061b8da827''',
+  '''0xaf88d065e77c8cc2239327c5edb3a432268e5831''',
+  '''0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9''',
+  '''0x82af49447d8a07e3bd95bd0d56f35241523fbab1''',
+  '''0x912ce59144191c1204e64559fe8253a0e49e6548''',
+  '''0x0c880f6761f1af8d9aa9c466984b80dab9a8c9e8''',
+  '''0x833589fcd6edb6e08f4c7c32d4f71b54bda02913''',
+  '''0x4200000000000000000000000000000000000006''',
+  '''0x0b2c639c533813f4aa9d7837caf62653d097ff85''',
+  '''0x4200000000000000000000000000000000000042''',
+  '''0x3c499c542cef5e3811e1192ce70d8cc03d5c3359''',
+  '''0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e''',
+  '''0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d''',
+  '''0x55d398326f99059ff775485246999027b3197955''',
+  '''EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v''',
+  '''Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB''',
+  '''JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN''',
+  '''mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So''',
+  '''J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn''',
+]

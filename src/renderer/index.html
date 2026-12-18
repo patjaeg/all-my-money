@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>All My Money</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<div id="alerts"></div>
+<div class="top">
+  <div>
+    <h1 id="title">Your money, in one place</h1>
+    <div class="rng" role="group" aria-label="Chart range"><button data-r="1M">1 month</button><button data-r="3M" class="on">3 months</button><button data-r="1Y">1 year</button></div>
+    <svg id="chart" role="img" aria-label="Net worth over time"></svg>
+    <p class="small muted" id="chartnote"></p>
+  </div>
+  <div>
+    <div class="slab"><div class="lab">Net worth</div><div class="big" id="total">…</div><div class="lab" id="asof"></div></div>
+    <div class="kpis" id="kpis"></div>
+  </div>
+</div>
+
+<section>
+  <div class="head"><h2>Accounts and wallets</h2><div class="acts0"><button id="syncAll">Sync now</button><button class="pri" id="addBtn">Add account</button></div></div>
+  <div id="form" hidden>
+    <h3 id="fTitle">What are you adding?</h3>
+    <div class="chips" id="fTypes" role="group" aria-label="Kind of account"></div>
+    <div id="fBody"></div>
+    <div class="acts"><span id="fBtns"></span><button id="fCancel">Cancel</button><span id="fMsg" class="small" role="status"></span></div>
+  </div>
+  <div class="scroll"><table id="srcTable"><thead><tr><th>Account</th><th>Counts as</th><th class="n">Value</th><th>Status</th><th></th></tr></thead><tbody id="srcs"></tbody></table></div>
+</section>
+
+<section>
+  <div class="cols">
+    <div><h2>Where it sits</h2><div id="kinds"></div></div>
+    <div>
+      <h2>Stocks and funds</h2>
+      <div class="scroll"><table><thead><tr><th>Holding</th><th class="n">Shares</th><th class="n">Value</th></tr></thead><tbody id="secs"></tbody></table></div>
+      <p class="small muted" id="secnote"></p>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>Crypto</h2>
+  <div class="scroll"><table><thead><tr><th>Token</th><th>Where</th><th class="n">Amount</th><th class="n">Price</th><th class="n">24h</th><th class="n">Value</th><th></th></tr></thead><tbody id="coins"></tbody></table></div>
+  <p class="small muted" id="pxnote"></p>
+  <div id="unpriced"></div>
+  <p class="small" id="hidden"></p>
+</section>
+
+<section id="settings">
+  <h2>Settings</h2>
+  <div class="setgrid" id="setgrid"></div>
+</section>
+
+<section>
+  <h2>How this stays current</h2>
+  <div class="note">
+    <p><b>Schwab</b> syncs through Schwab's own free API every 30 minutes while the app runs. Schwab ends each sign-in after 7 days, so the app asks you to sign in again about once a week. Your balances stay on screen in the meantime.</p>
+    <p><b>Banks and cards</b> sync through Plaid's free plan every few hours. When you first connect a bank, the app uses up to two years of transactions to estimate your past balances.</p>
+    <p><b>Crypto wallets</b> are read from public blockchain data every 20 minutes: Hyperliquid (spot, perps, staking and vaults), Ethereum and layer-2 networks, Solana (tokens and staked SOL), Bitcoin and Zcash. Prices come from CoinGecko.</p>
+    <p><b>History</b> is saved once a day while the app runs, including from the system tray. Before your first snapshot, the dashed line estimates the past from today's holdings at past prices. Change figures include money you add, so they track net worth rather than investment return.</p>
+    <p><b>Your keys and sign-ins</b> are stored only on this computer, encrypted by Windows for your user account.</p>
+  </div>
+</section>
+</main>
+<script src="../calc.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

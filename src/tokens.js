@@ -1,0 +1,57 @@
+// Token contracts that are priced as the real coin. A token is valued at CoinGecko's price only when it is a
+// network's own coin or its contract is on this list. Any other token, even one using a known ticker like USDT,
+// counts as $0 and shows in the "not counted" list, because anyone can make a token with any ticker.
+// A wrong or missing entry only makes a real token show as $0 (Pat can still count it by hand); it can never
+// make a fake one count. Addresses are public token contracts, stored lower case.
+const EVM = {
+  // network name used by the readers -> { contract: CoinGecko id }
+  Ethereum: {
+    '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48': 'usd-coin',
+    '0xdac17f958d2ee523a2206206994597c13d831ec7': 'tether',
+    '0x6b175474e89094c44da98b954eedeac495271d0f': 'dai',
+    '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2': 'ethereum', // WETH
+    '0x2260fac5e5542a773aa44fbcfedf7c193bc2c599': 'bitcoin', // WBTC
+    '0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0': 'wrapped-steth',
+    '0xae7ab96520de3a18e5e111b5eaab095312d7fe84': 'staked-ether',
+    '0x4c9edd5852cd905f086c759e8383e09bff1e68b3': 'ethena-usde',
+    '0x808507121b80c02388fad14726482e061b8da827': 'pendle'
+  },
+  Arbitrum: {
+    '0xaf88d065e77c8cc2239327c5edb3a432268e5831': 'usd-coin',
+    '0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9': 'tether',
+    '0x82af49447d8a07e3bd95bd0d56f35241523fbab1': 'ethereum', // WETH
+    '0x912ce59144191c1204e64559fe8253a0e49e6548': 'arbitrum',
+    '0x0c880f6761f1af8d9aa9c466984b80dab9a8c9e8': 'pendle'
+  },
+  Base: {
+    '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913': 'usd-coin',
+    '0x4200000000000000000000000000000000000006': 'ethereum' // WETH
+  },
+  Optimism: {
+    '0x0b2c639c533813f4aa9d7837caf62653d097ff85': 'usd-coin',
+    '0x4200000000000000000000000000000000000006': 'ethereum', // WETH
+    '0x4200000000000000000000000000000000000042': 'optimism'
+  },
+  Polygon: { '0x3c499c542cef5e3811e1192ce70d8cc03d5c3359': 'usd-coin' },
+  Avalanche: { '0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e': 'usd-coin' },
+  'BNB Chain': {
+    '0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d': 'usd-coin',
+    '0x55d398326f99059ff775485246999027b3197955': 'tether'
+  }
+};
+// Solana token mints -> CoinGecko id.
+const SOLANA = {
+  EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: 'usd-coin',
+  Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: 'tether',
+  JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN: 'jupiter-exchange-solana',
+  mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So: 'msol',
+  J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn: 'jito-staked-sol'
+};
+// Each network's own coin.
+const NATIVE = { ETH: 'ethereum', POL: 'polygon-ecosystem-token', BNB: 'binancecoin', AVAX: 'avalanche-2', HYPE: 'hyperliquid', SOL: 'solana', BTC: 'bitcoin', ZEC: 'zcash' };
+
+const evmId = (chain, contract) => ((EVM[chain] || {})[String(contract || '').toLowerCase()]) || null;
+const solId = (mint) => (Object.prototype.hasOwnProperty.call(SOLANA, mint) ? SOLANA[mint] : null);
+const nativeId = (sym) => NATIVE[String(sym || '').toUpperCase()] || null;
+
+module.exports = { EVM, SOLANA, NATIVE, evmId, solId, nativeId };

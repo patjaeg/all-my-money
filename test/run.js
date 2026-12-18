@@ -1,0 +1,546 @@
+// Plain Node tests with a fake network. Run: node test/run.js
+const assert = require('assert');
+const os = require('os');
+const fs = require('fs');
+const path = require('path');
+const { http } = require('../src/net');
+const Calc = require('../src/calc');
+const crypto = require('../src/sources/crypto');
+const schwab = require('../src/sources/schwab');
+const plaid = require('../src/sources/plaid');
+const prices = require('../src/sources/prices');
+const { createStore } = require('../src/store');
+
+let routes = [], calls = [];
+http.fetch = async (url, opts = {}) => {
+  const body = opts.body ? (() => { try { return JSON.parse(opts.body); } catch { return opts.body; } })() : null;
+  calls.push({ url, body, headers: opts.headers });
+  for (const r of routes) {
+    if (r.match(url, body)) {
+      const out = typeof r.reply === 'function' ? r.reply(url, body) : r.reply;
+      const status = out && out.__status ? out.__status : 200;
+      const payload = out && out.__status ? out.body : out;
+      return { ok: status < 400, status, text: async () => JSON.stringify(payload) };
+    }
+  }
+  return { ok: false, status: 404, text: async () => '{"message":"no route"}' };
+};
+const on = (match, reply) => routes.push({ match, reply });
+const reset = () => { routes = []; calls = []; };
+
+const tests = [];
+const test = (name, fn) => tests.push([name, fn]);
+
+/* ---------- address detection ---------- */
+test('detects chains from address format', () => {
+  assert.strictEqual(Calc.detect('0x' + 'a'.repeat(40)).chain, 'evm');
+  assert.strictEqual(Calc.detect('bc1qtestaddressqqqqqqqqqqqqqqqqqqqqqqqqqq').chain, 'bitcoin');
+  assert.strictEqual(Calc.detect('1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa').chain, 'bitcoin');
+  assert.strictEqual(Calc.detect('t1DemoAddressForTests11111111111111').chain, 'zcash');
+  assert.strictEqual(Calc.detect('zs1demoaddressfortestsdemoaddressfortestsdemoaddressfortestsdemoaddressfortests').chain, 'zcash-shielded');
+  assert.strictEqual(Calc.detect('DemoWa11etAddressForTests111111111111111').chain, 'solana');
+  assert.strictEqual(Calc.detect('0x123').chain, null);
+});
+
+/* ---------- Hyperliquid ---------- */
+test('reads Hyperliquid spot, perps, staking and vaults', async () => {
+  reset();
+  on((u, b) => b && b.type === 'userAbstraction', 'default');
+  on((u, b) => b && b.type === 'perpDexs', [null]);
+  on((u, b) => u.includes('hyperliquid.xyz/info') && b.type === 'spotClearinghouseState', { balances: [{ coin: 'USDC', token: 0, total: '100.5', hold: '0' }, { coin: 'HYPE', token: 150, total: '812.5', hold: '0' }, { coin: 'DUST', token: 999, total: '0', hold: '0' }] });
+  on((u, b) => b && b.type === 'clearinghouseState', { marginSummary: { accountValue: '1523.4' }, assetPositions: [{ position: { coin: 'BTC', szi: '0.1' } }] });
+  on((u, b) => b && b.type === 'spotMetaAndAssetCtxs', [{ tokens: [{ name: 'USDC', index: 0 }, { name: 'HYPE', index: 150 }], universe: [{ name: 'PURR/USDC', tokens: [1, 0], index: 0 }, { name: '@107', tokens: [150, 0], index: 107 }] }, [{ midPx: '0.2' }, { midPx: '31.5' }]]);
+  on((u, b) => b && b.type === 'delegatorSummary', { delegated: '300.0', undelegated: '10', totalPendingWithdrawal: '0' });
+  on((u, b) => b && b.type === 'userVaultEquities', [{ vaultAddress: '0xabc', equity: '250.25' }]);
+  const h = await crypto.hyperliquid('0x' + '1'.repeat(40));
+  const by = Object.fromEntries(h.map((x) => [x.key, x]));
+  assert.strictEqual(by['hl:spot:USDC'].qty, 100.5);
+  assert.strictEqual(by['hl:spot:HYPE'].price, 31.5);
+  assert.strictEqual(by['hl:spot:HYPE'].cg, 'hyperliquid');
+  assert.ok(!by['hl:spot:DUST']);
+  assert.strictEqual(by['hl:perps'].usd, 1523.4);
+  assert.strictEqual(by['hl:staked'].qty, 310);
+  assert.strictEqual(by['hl:vaults'].usd, 250.25);
+});
+
+test('counts staking, vaults, other perp exchanges and non-USDC pairs; asks with the lower-case address', async () => {
+  reset();
+  const A = '0xAbCdEf0123456789aBcDeF0123456789AbCdEf01';
+  const meta = [{ tokens: [{ name: 'USDC', index: 0 }, { name: 'HYPE', index: 150 }, { name: 'AAA', index: 300 }, { name: 'USDT0', index: 268 }, { name: 'FOO', index: 400 }],
+    universe: [{ name: '@107', tokens: [150, 0] }, { name: '@300', tokens: [300, 0] }, { name: '@166', tokens: [268, 0] }, { name: '@400', tokens: [400, 268] }] },
+    [{ midPx: '30.0', dayNtlVlm: '1000000' }, { midPx: '0.02', dayNtlVlm: '5000' }, { midPx: '1.0', dayNtlVlm: '900000' }, { midPx: '2.0', dayNtlVlm: '100' }]];
+  on((u, b) => b && b.user && b.user !== A.toLowerCase(), { __status: 422, body: { error: 'Failed to deserialize' } });
+  on((u, b) => b.type === 'userAbstraction', 'default');
+  on((u, b) => b.type === 'spotClearinghouseState', { balances: [{ coin: 'AAA', token: 300, total: '500000' }, { coin: 'FOO', token: 400, total: '10' }] });
+  on((u, b) => b.type === 'clearinghouseState' && b.dex === 'xyz', { marginSummary: { accountValue: '1500' }, assetPositions: [] });
+  on((u, b) => b.type === 'clearinghouseState', { marginSummary: { accountValue: '40000' }, assetPositions: [] });
+  on((u, b) => b.type === 'spotMetaAndAssetCtxs', meta);
+  on((u, b) => b.type === 'delegatorSummary', { delegated: '400', undelegated: '0', totalPendingWithdrawal: '12.5' });
+  on((u, b) => b.type === 'userVaultEquities', [{ vaultAddress: '0xdf13', equity: '3000.25' }]);
+  on((u, b) => b.type === 'borrowLendUserState', { tokenToState: [], health: 'healthy', healthFactor: null });
+  on((u, b) => b.type === 'portfolio', [['day', { accountValueHistory: [[1, '31000'], [2, '56875.25']] }], ['perpDay', { accountValueHistory: [[2, '41500']] }]]);
+  on((u, b) => b.type === 'perpDexs', [null, { name: 'xyz' }]);
+  const h = await crypto.hyperliquid(A);
+  const by = Object.fromEntries(h.map((x) => [x.key, x]));
+  assert.strictEqual(by['hl:spot:AAA'].usd, 10000);
+  assert.strictEqual(by['hl:spot:FOO'].price, 2, 'FOO priced through its USDT0 pair');
+  assert.strictEqual(by['hl:perps'].usd, 41500, 'main and xyz perps');
+  assert.strictEqual(by['hl:vaults'].usd, 3000.25);
+  assert.strictEqual(by['hl:staked'].qty, 412.5);
+  assert.strictEqual(by['hl:staked'].usd, 412.5 * 30);
+  assert.ok(!by['hl:other'], 'listed rows already match Hyperliquid\u2019s total');
+  assert.deepStrictEqual(h.warn, []);
+  const t = Calc.totals([{ id: 'w', accounts: [{ cat: 'crypto', fromHoldings: true, holdings: h }] }], {}, []);
+  assert.ok(Math.abs(t.total - (41500 + 3000.25 + 12375)) < 1, 'AAA and FOO have no reliable price, so they count as $0: ' + t.total);
+  assert.strictEqual(Calc.unpricedHoldings([{ id: 'w', accounts: [{ cat: 'crypto', fromHoldings: true, holdings: h }] }], {}, []).length, 2);
+});
+
+// A typical spot, staking and vault account (made-up amounts): no perps, spot USDC, HYPE, UBTC, UZEC and an
+// airdropped token, HYPE both delegated and undelegated in staking, one vault, and Hyperliquid's own total.
+test('a typical Hyperliquid account counts each dollar once and the airdrop as $0', async () => {
+  reset();
+  const meta = [{ tokens: [{ name: 'USDC', index: 0 }, { name: 'HYPE', index: 150 }, { name: 'UBTC', index: 197 }, { name: 'UZEC', index: 260 }, { name: 'MAX', index: 500 }],
+    universe: [{ name: '@107', tokens: [150, 0] }, { name: '@142', tokens: [197, 0] }, { name: '@200', tokens: [260, 0] }, { name: '@300', tokens: [500, 0] }] },
+    [{ midPx: '50.0', dayNtlVlm: '90000000' }, { midPx: '100000', dayNtlVlm: '5000000' }, { midPx: '400', dayNtlVlm: '800000' }, { midPx: '0.004', dayNtlVlm: '1200' }]];
+  on((u, b) => b.type === 'userAbstraction', null);
+  on((u, b) => b.type === 'spotClearinghouseState', { balances: [
+    { coin: 'USDC', token: 0, hold: '0.0', total: '10000.5' }, { coin: 'HYPE', token: 150, hold: '0.0', total: '100' },
+    { coin: 'UBTC', token: 197, hold: '0.0', total: '0.001' }, { coin: 'UZEC', token: 260, hold: '0.0', total: '5' },
+    { coin: 'MAX', token: 500, hold: '0.0', total: '2000000', entryNtl: '0.0' }] });
+  on((u, b) => b.type === 'clearinghouseState', { marginSummary: { accountValue: '0.0' }, withdrawable: '0.0', assetPositions: [] });
+  on((u, b) => b.type === 'spotMetaAndAssetCtxs', meta);
+  on((u, b) => b.type === 'delegatorSummary', { delegated: '60', undelegated: '40', totalPendingWithdrawal: '0.0', nPendingWithdrawals: 0 });
+  on((u, b) => b.type === 'userVaultEquities', [{ vaultAddress: '0x' + '1'.repeat(40), equity: '2500.0' }]);
+  on((u, b) => b.type === 'borrowLendUserState', { tokenToState: [] });
+  // Spot without the airdrop (10000.5 + 5000 + 100 + 2000) + staked (100 * 50) + vault 2500.
+  on((u, b) => b.type === 'portfolio', [['day', { accountValueHistory: [[1, '24000'], [2, '24600.5']] }], ['allTime', { accountValueHistory: [[2, '24600.5']] }]]);
+  on((u, b) => b.type === 'perpDexs', [null]);
+  const h = await crypto.hyperliquid('0x' + '7'.repeat(40));
+  const by = Object.fromEntries(h.map((x) => [x.key, x]));
+  assert.strictEqual(by['hl:staked'].qty, 100, 'delegated plus undelegated, once');
+  assert.strictEqual(by['hl:spot:UZEC'].cg, 'zcash', 'UZEC is priced as Zcash');
+  assert.ok(!by['hl:perps'], 'an empty perps account adds nothing');
+  assert.deepStrictEqual(h.warn, [], 'the listed rows match Hyperliquid\u2019s own total: ' + h.warn);
+  const S = [{ id: 'w', accounts: [{ cat: 'crypto', fromHoldings: true, holdings: h }] }];
+  const liq = { hyperliquid: { vol: 2e8, mcap: 1e10 }, bitcoin: { vol: 3e10, mcap: 2e12 }, zcash: { vol: 9e7, mcap: 6e9 }, 'usd-coin': { vol: 5e9, mcap: 7e10 } };
+  const px = { hyperliquid: 50, bitcoin: 100000, zcash: 400, 'usd-coin': 1 };
+  const view = { hidden: [], include: [], liq };
+  const t = Calc.totals(S, px, view);
+  assert.ok(Math.abs(t.total - 24600.5) < 0.01, 'total is each dollar once: ' + t.total);
+  const U = Calc.unpricedHoldings(S, px, view);
+  assert.deepStrictEqual(U.map((u) => u.sym), ['MAX']);
+  assert.ok(!Calc.cryptoHoldings(S, px, view).some((r) => r.sym === 'MAX'), 'MAX is not in the coins table or allocation');
+  // The user can still choose to count it, at the price the source gave.
+  const t2 = Calc.totals(S, px, { ...view, include: ['hl:spot:MAX'] });
+  assert.ok(Math.abs(t2.total - (24600.5 + 8000)) < 0.01, 'included at its own price: ' + t2.total);
+  // A listed coin that trades thinly on CoinGecko also counts as $0.
+  const t3 = Calc.totals(S, px, { ...view, liq: { ...liq, zcash: { vol: 50000, mcap: 6e9 } } });
+  assert.ok(Math.abs(t3.total - (24600.5 - 2000)) < 0.01, 'thin trading means $0: ' + t3.total);
+});
+
+test('a part that fails keeps its last value, marked stale, and never lowers the total', () => {
+  const { carryForward } = require('../src/carry');
+  const prev = [{ key: 'hl:spot:USDC', sym: 'USDC', usd: 100 }, { key: 'hl:staked', sym: 'HYPE', name: 'Staked HYPE', qty: 10, usd: 500 }, { key: 'sol:abc', sym: 'JUP', usd: 50 }];
+  const fresh = [{ key: 'hl:spot:USDC', sym: 'USDC', usd: 120 }];
+  const r = carryForward(prev, fresh, ['hl:staked'], 1000, true);
+  assert.deepStrictEqual(r.holdings.map((h) => [h.key, h.usd, !!h.stale]), [['hl:spot:USDC', 120, false], ['hl:staked', 500, true]]);
+  assert.strictEqual(r.holdings[1].staleAt, 1000);
+  assert.strictEqual(r.unknown, false);
+  // All of Hyperliquid failing keeps every Hyperliquid row.
+  const r2 = carryForward(prev, [], ['hl:'], 1000, true);
+  assert.deepStrictEqual(r2.holdings.map((h) => h.key), ['hl:spot:USDC', 'hl:staked']);
+  // Fresh rows win over stale ones, and the stale mark goes.
+  const r3 = carryForward(r.holdings, [{ key: 'hl:spot:USDC', usd: 1 }, { key: 'hl:staked', usd: 600 }], [], 2000, true);
+  assert.ok(r3.holdings.every((h) => !h.stale));
+  // A failure with nothing to fall back on, before any full read: the total is incomplete.
+  assert.strictEqual(carryForward([], fresh, ['hl:vaults'], null, false).unknown, true);
+});
+
+test('the network allowlist refuses trading calls, unknown hosts and plain http', async () => {
+  const net = require('../src/net');
+  assert.strictEqual(net.check('https://api.schwabapi.com/trader/v1/accounts', 'GET'), '');
+  assert.ok(net.check('https://api.schwabapi.com/trader/v1/accounts/ABC/orders', 'POST'), 'Schwab order placement is refused');
+  assert.ok(net.check('https://api.schwabapi.com/trader/v1/accounts', 'POST'));
+  assert.ok(net.check('https://api.hyperliquid.xyz/exchange', 'POST'), 'Hyperliquid trading endpoint is refused');
+  assert.strictEqual(net.check('https://api.hyperliquid.xyz/info', 'POST'), '');
+  assert.ok(net.check('https://production.plaid.com/transfer/create', 'POST'), 'Plaid transfers are refused');
+  assert.ok(net.check('https://evil.example.com/x', 'GET'), 'unknown host');
+  assert.ok(net.check('http://api.coingecko.com/api/v3/simple/price', 'GET'), 'plain http');
+  assert.ok(net.check('https://api.coingecko.com.evil.com/api/v3/simple/price', 'GET'), 'look-alike host');
+  assert.ok(net.check('https://api.mainnet-beta.solana.com/', 'POST', { method: 'sendTransaction' }), 'Solana send is refused');
+  assert.strictEqual(net.check('https://api.mainnet-beta.solana.com/', 'POST', { method: 'getBalance' }), '');
+  assert.ok(net.check('https://rpc.hyperliquid.xyz/evm', 'POST', { method: 'eth_sendRawTransaction' }));
+  net.allowSolanaRpc('https://my-rpc.example.org/key');
+  assert.strictEqual(net.check('https://my-rpc.example.org/key', 'POST', { method: 'getBalance' }), '');
+  assert.ok(net.check('https://my-rpc.example.org/key', 'POST', { method: 'sendTransaction' }));
+  assert.throws(() => net.allowSolanaRpc('http://my-rpc.example.org/'));
+  net.allowSolanaRpc(null);
+  await assert.rejects(() => net.req('https://evil.example.com/'), /Blocked/);
+});
+
+test('updates install only with the owner\u2019s signature over the right file and a newer version', () => {
+  const nodeCrypto = require('crypto');
+  const sig = require('../src/updatesig');
+  const mk = () => { const { publicKey, privateKey } = nodeCrypto.generateKeyPairSync('ed25519'); return { privateKey, spki: publicKey.export({ format: 'der', type: 'spki' }).toString('base64') }; };
+  const owner = mk(), other = mk();
+  const file = { name: 'All-My-Money-Setup-1.2.0.exe', size: 1000, sha512: 'abc==' };
+  const text = sig.manifest({ version: '1.2.0', file: file.name, size: 1000, sha512: 'abc==' });
+  const sign = (k, t) => nodeCrypto.sign(null, Buffer.from(t), k.privateKey).toString('base64');
+  const base = { manifestText: text, sigB64: sign(owner, text), keys: [{ spki: owner.spki }], file, version: '1.2.0', current: '1.1.0' };
+  assert.strictEqual(sig.verifyRelease(base), null, 'good signature');
+  assert.ok(sig.verifyRelease({ ...base, keys: [] }), 'no key set up');
+  assert.ok(sig.verifyRelease({ ...base, sigB64: sign(other, text) }), 'wrong key');
+  assert.ok(sig.verifyRelease({ ...base, sigB64: '' }), 'missing signature');
+  assert.ok(sig.verifyRelease({ ...base, manifestText: text.replace('1000', '1001') }), 'edited manifest');
+  assert.ok(sig.verifyRelease({ ...base, file: { ...file, sha512: 'xyz==' } }), 'wrong file');
+  assert.ok(sig.verifyRelease({ ...base, current: '1.2.0' }), 'not newer');
+  assert.ok(sig.verifyRelease({ ...base, version: '1.3.0' }), 'manifest for another version');
+  const old = sig.manifest({ version: '1.0.5', file: file.name, size: 1000, sha512: 'abc==' });
+  assert.ok(sig.verifyRelease({ ...base, manifestText: old, sigB64: sign(owner, old), version: '1.0.5' }), 'an old signed release is refused');
+  assert.strictEqual(sig.verifyRelease({ ...base, keys: [{ spki: other.spki }, { spki: owner.spki }] }), null, 'backup key list works');
+  // electron-updater must still have the method the app replaces.
+  const { NsisUpdater } = require('electron-updater/out/NsisUpdater');
+  assert.strictEqual(typeof NsisUpdater.prototype.verifySignature, 'function');
+  assert.match(fs.readFileSync(path.join(__dirname, '../src/updates.js'), 'utf8'), /updater\.verifySignature = \(file\) => checkSigned\(file\)/);
+  assert.strictEqual(require('../package.json').dependencies['electron-updater'], '6.8.11', 'pinned exactly');
+});
+
+test('token names that look like ads are hidden', () => {
+  const r = crypto.clean('Visit claim-usdc.com for rewards', 'hidden');
+  assert.strictEqual(r, 'hidden');
+  assert.strictEqual(crypto.clean('Hyperliquid', 'hidden'), 'Hyperliquid');
+});
+
+test('unified accounts are not double counted, and a gap with Hyperliquid\u2019s total is a warning, not money', async () => {
+  reset();
+  on((u, b) => b.type === 'userAbstraction', 'unifiedAccount');
+  on((u, b) => b.type === 'spotClearinghouseState', { balances: [{ coin: 'USDC', token: 0, total: '35000' }] });
+  on((u, b) => b.type === 'clearinghouseState', { marginSummary: { accountValue: '35250' }, assetPositions: [{ position: { coin: 'BTC', unrealizedPnl: '250' } }] });
+  on((u, b) => b.type === 'spotMetaAndAssetCtxs', [{ tokens: [{ name: 'USDC', index: 0 }], universe: [] }, []]);
+  on((u, b) => b.type === 'delegatorSummary', null);
+  on((u, b) => b.type === 'userVaultEquities', []);
+  on((u, b) => b.type === 'borrowLendUserState', { tokenToState: [] });
+  on((u, b) => b.type === 'portfolio', [['day', { accountValueHistory: [[2, '36250']] }]]);
+  on((u, b) => b.type === 'perpDexs', [null]);
+  const h = await crypto.hyperliquid('0x' + '5'.repeat(40));
+  const by = Object.fromEntries(h.map((x) => [x.key, x]));
+  assert.strictEqual(by['hl:spot:USDC'].usd, 35000);
+  assert.strictEqual(by['hl:perps'].usd, 250, 'only open profit, not the shared USDC again');
+  assert.ok(!by['hl:other'], 'no money is added from Hyperliquid\u2019s total');
+  assert.ok(h.warn.some((w) => /differs by \$1,000/.test(w)), 'the gap shows as a warning: ' + h.warn);
+});
+
+test('lent tokens count once', async () => {
+  reset();
+  on((u, b) => b.type === 'userAbstraction', 'default');
+  on((u, b) => b.type === 'spotClearinghouseState', { balances: [] });
+  on((u, b) => b.type === 'clearinghouseState', { marginSummary: { accountValue: '0' } });
+  on((u, b) => b.type === 'spotMetaAndAssetCtxs', [{ tokens: [{ name: 'USDC', index: 0 }], universe: [] }, []]);
+  on((u, b) => b.type === 'delegatorSummary', null);
+  on((u, b) => b.type === 'userVaultEquities', []);
+  on((u, b) => b.type === 'borrowLendUserState', { tokenToState: [[0, { supply: { basis: '24000', value: '25000' }, borrow: { basis: '0', value: '0' } }]] });
+  on((u, b) => b.type === 'portfolio', [['day', { accountValueHistory: [[2, '25000']] }]]);
+  on((u, b) => b.type === 'perpDexs', [null]);
+  const h = await crypto.hyperliquid('0x' + '6'.repeat(40));
+  assert.deepStrictEqual(h.map((x) => [x.key, x.usd]), [['hl:earn:USDC', 25000]]);
+});
+
+test('a Hyperliquid part that fails is named, not silently zero', async () => {
+  reset();
+  on((u, b) => b.type === 'spotClearinghouseState', { balances: [] });
+  on((u, b) => b.type === 'spotMetaAndAssetCtxs', [{ tokens: [], universe: [] }, []]);
+  on((u, b) => b.type === 'clearinghouseState', { marginSummary: { accountValue: '10' } });
+  // staking and vault requests fall through to the 404 route
+  const h = await crypto.hyperliquid('0x' + '7'.repeat(40));
+  assert.ok(h.warn.includes('Hyperliquid staking') && h.warn.includes('Hyperliquid vaults'), String(h.warn));
+  assert.ok(h.failed.includes('hl:staked') && h.failed.includes('hl:vaults'), 'failed parts are listed so the app keeps their last values');
+});
+
+/* ---------- Ethereum via Blockscout ---------- */
+test('reads Ethereum-style tokens from Blockscout and drops spam', async () => {
+  reset();
+  const A = '0x' + '2'.repeat(40);
+  on((u) => u === `https://eth.blockscout.com/api/v2/addresses/${A}`, { coin_balance: '1250000000000000000', exchange_rate: '3000' });
+  on((u) => u === `https://eth.blockscout.com/api/v2/addresses/${A}/token-balances`, [
+    { token: { address_hash: '0xusdc', symbol: 'USDC', name: 'USD Coin', decimals: '6', exchange_rate: '1', type: 'ERC-20', reputation: 'ok', volume_24h: '5000000000' }, value: '2400000000' },
+    { token: { address_hash: '0xspam', symbol: 'WHITE', decimals: '18', exchange_rate: '0.00003295', type: 'ERC-20', reputation: 'ok', volume_24h: '342' }, value: '10000000000000000000000000000' },
+    { token: { address_hash: '0xnoprice', symbol: 'FREE', decimals: '18', exchange_rate: null, type: 'ERC-20' }, value: '1000' },
+    { token: { address_hash: '0xbad', symbol: 'SCAM', decimals: '18', exchange_rate: '1', type: 'ERC-20', reputation: 'scam' }, value: '1000000000000000000' },
+    { token: { address_hash: '0xnft', symbol: 'NFT', type: 'ERC-721', exchange_rate: '5' }, value: '1' }
+  ]);
+  on((u) => u.includes('base.blockscout.com/api/v2/addresses/') && !u.endsWith('token-balances'), { coin_balance: '500000000000000000', exchange_rate: '3000' });
+  on((u) => u.includes('base.blockscout.com') && u.endsWith('token-balances'), []);
+  // Arbitrum, Optimism and Unichain return 404 (never used) through the default route.
+  const r = await crypto.evmBlockscout(A);
+  const syms = r.holdings.map((h) => h.chain + ':' + h.sym).sort();
+  assert.deepStrictEqual(syms, ['Base:ETH', 'Ethereum:ETH', 'Ethereum:USDC']);
+  const eth = r.holdings.find((h) => h.chain === 'Ethereum' && h.sym === 'ETH');
+  assert.strictEqual(eth.qty, 1.25);
+  assert.strictEqual(r.holdings.find((h) => h.sym === 'USDC').qty, 2400);
+  assert.deepStrictEqual(r.warn, []);
+});
+
+test('reads Ethereum-style tokens from Alchemy with paging', async () => {
+  reset();
+  let n = 0;
+  on((u) => u.includes('api.g.alchemy.com/data/v1/KEY/assets/tokens/by-address'), (u, b) => {
+    n++;
+    if (b.addresses[0].networks[0] === 'eth-mainnet' && !b.pageKey) return { data: { tokens: [{ network: 'eth-mainnet', tokenAddress: null, tokenBalance: '0x0de0b6b3a7640000', tokenMetadata: {}, tokenPrices: [{ currency: 'usd', value: '3000' }] }], pageKey: 'p2' } };
+    if (b.pageKey === 'p2') return { data: { tokens: [{ network: 'base-mainnet', tokenAddress: '0xusdc', tokenBalance: '0x' + (5000000).toString(16), tokenMetadata: { symbol: 'USDC', decimals: 6, name: 'USD Coin' }, tokenPrices: [{ currency: 'usd', value: '1' }] }, { network: 'base-mainnet', tokenAddress: '0xspam', tokenBalance: '0x10', tokenMetadata: { symbol: 'SPAM', decimals: 0 }, tokenPrices: [] }] } };
+    return { data: { tokens: [] }, error: { partialErrors: [{ network: 'hyperliquid-mainnet' }] } };
+  });
+  const r = await crypto.evmAlchemy('0x' + '3'.repeat(40), 'KEY');
+  assert.strictEqual(r.holdings.length, 2);
+  assert.strictEqual(r.holdings[0].qty, 1);
+  assert.strictEqual(r.holdings[1].qty, 5);
+  assert.ok(r.warn.includes('HyperEVM')); assert.ok(r.failed.includes('hyperliquid-mainnet:'), 'that network keeps its last values');
+  assert.ok(n >= 3);
+});
+
+/* ---------- Solana ---------- */
+test('reads Solana balance, tokens and staked SOL', async () => {
+  reset();
+  const A = 'DemoWa11etAddressForTests111111111111111';
+  on((u, b) => u.includes('solana.com') && b.method === 'getBalance', { result: { value: 2500000000 } });
+  on((u, b) => b && b.method === 'getTokenAccountsByOwner' && b.params[1].programId.startsWith('Tokenkeg'), { result: { value: [
+    { account: { data: { parsed: { info: { mint: 'JUPmint', tokenAmount: { uiAmount: 2200, uiAmountString: '2200' } } } } } },
+    { account: { data: { parsed: { info: { mint: 'SPAMmint', tokenAmount: { uiAmount: 1e9, uiAmountString: '1000000000' } } } } } },
+    { account: { data: { parsed: { info: { mint: 'ZEROmint', tokenAmount: { uiAmount: 0, uiAmountString: '0' } } } } } }] } });
+  on((u, b) => b && b.method === 'getTokenAccountsByOwner', { result: { value: [] } });
+  on((u, b) => b && b.method === 'getProgramAccounts', { result: [{ account: { lamports: 10000000000 } }] });
+  on((u) => u.startsWith('https://lite-api.jup.ag/tokens/v2/search?query='), [
+    { id: 'So11111111111111111111111111111111111111112', symbol: 'SOL', name: 'Wrapped SOL', usdPrice: 140 },
+    { id: 'JUPmint', symbol: 'JUP', name: 'Jupiter', usdPrice: 0.5, liquidity: 1e8 },
+    { id: 'SPAMmint', symbol: 'SPAM', name: 'Spam', usdPrice: 0.01, liquidity: 50 }]);
+  const r = await crypto.solana(A);
+  const m = Object.fromEntries(r.holdings.map((h) => [h.key, h]));
+  assert.strictEqual(m['sol:So11111111111111111111111111111111111111112'].qty, 2.5);
+  assert.strictEqual(m['sol:So11111111111111111111111111111111111111112'].sym, 'SOL');
+  assert.strictEqual(m['sol:JUPmint'].qty, 2200);
+  assert.ok(!m['sol:SPAMmint'], 'spam dropped');
+  assert.strictEqual(m['sol:staked'].qty, 10);
+  assert.deepStrictEqual(r.warn, []);
+});
+
+/* ---------- Bitcoin and Zcash ---------- */
+test('reads Bitcoin and Zcash balances', async () => {
+  reset();
+  on((u) => u.startsWith('https://mempool.space/api/address/'), { chain_stats: { funded_txo_sum: 150000000, spent_txo_sum: 50000000 }, mempool_stats: { funded_txo_sum: 0, spent_txo_sum: 0 } });
+  on((u) => u.startsWith('https://api.blockchair.com/zcash/dashboards/address/'), (u) => ({ data: { [u.split('/').pop()]: { address: { balance: 4800000000 } } } }));
+  const b = await crypto.bitcoin('bc1qtestaddressqqqqqqqqqqqqqqqqqqqqqqqqqq');
+  assert.strictEqual(b[0].qty, 1);
+  assert.strictEqual(b[0].cg, 'bitcoin');
+  const z = await crypto.zcash('t1DemoAddressForTests11111111111111');
+  assert.strictEqual(z[0].qty, 48);
+});
+
+test('a wallet still reads when one of its sources is down', async () => {
+  reset();
+  on((u, b) => u.includes('hyperliquid.xyz/info') && b.type === 'spotClearinghouseState', { balances: [{ coin: 'HYPE', total: '5' }] });
+  on((u, b) => u.includes('hyperliquid.xyz/info'), (u, b) => b.type === 'clearinghouseState' ? { marginSummary: { accountValue: '0' } } : b.type === 'spotMetaAndAssetCtxs' ? [{ tokens: [], universe: [] }, []] : null);
+  on((u) => u.includes('rpc.hyperliquid.xyz/evm'), { result: '0x0' });
+  // every Blockscout call fails with 500
+  on((u) => u.includes('blockscout') || u.includes('optimism.io'), { __status: 500, body: {} });
+  const r = await crypto.readWallet({ chain: 'evm', addr: '0x' + '4'.repeat(40) }, {});
+  assert.strictEqual(r.holdings.length, 1);
+  assert.ok(r.warn.includes('Ethereum'));
+});
+
+/* ---------- Schwab ---------- */
+test('builds the Schwab sign-in link and reads the code', () => {
+  const u = schwab.authUrl('KEY123', 'https://127.0.0.1:8182');
+  assert.ok(u.startsWith('https://api.schwabapi.com/v1/oauth/authorize?'));
+  assert.ok(u.includes('client_id=KEY123') && u.includes('redirect_uri=https%3A%2F%2F127.0.0.1%3A8182'));
+  assert.strictEqual(schwab.codeFrom('https://127.0.0.1:8182/?code=C0.abc%40&session=xyz'), 'C0.abc@');
+  assert.throws(() => schwab.codeFrom('https://127.0.0.1:8182/?error=access_denied'));
+});
+
+test('exchanges the Schwab code and refreshes tokens', async () => {
+  reset();
+  on((u, b) => u === 'https://api.schwabapi.com/v1/oauth/token' && String(b).includes('grant_type=authorization_code'), { access_token: 'A1', refresh_token: 'R1', expires_in: 1800 });
+  on((u, b) => u === 'https://api.schwabapi.com/v1/oauth/token' && String(b).includes('grant_type=refresh_token'), { access_token: 'A2', refresh_token: 'R1', expires_in: 1800 });
+  const keys = { appKey: 'K', appSecret: 'S', callback: 'https://127.0.0.1:8182' };
+  const t = await schwab.exchangeCode(keys, 'C0.abc@', 1000);
+  assert.strictEqual(t.access_token, 'A1');
+  assert.strictEqual(t.refresh_expires_at, 1000 + schwab.WEEK);
+  assert.strictEqual(calls[0].headers.Authorization, 'Basic ' + Buffer.from('K:S').toString('base64'));
+  assert.ok(calls[0].body.includes('code=C0.abc%40'));
+  // still fresh: no refresh call
+  assert.strictEqual(await schwab.accessToken(keys, t, () => {}, 2000), 'A1');
+  // expired access token: refresh
+  let saved = null;
+  assert.strictEqual(await schwab.accessToken(keys, t, (x) => { saved = x; }, 1000 + 3600e3), 'A2');
+  assert.strictEqual(saved.refresh_token, 'R1');
+  // refresh token past 7 days: sign in again
+  await assert.rejects(schwab.accessToken(keys, t, () => {}, 1000 + schwab.WEEK + 1), (e) => e.needsLogin);
+  // Schwab refuses the refresh: sign in again
+  reset();
+  on((u) => u.includes('/oauth/token'), { __status: 400, body: { error: 'invalid_grant' } });
+  await assert.rejects(schwab.accessToken(keys, t, () => {}, 1000 + 3600e3), (e) => e.needsLogin);
+});
+
+test('maps Schwab accounts, positions and nicknames', async () => {
+  reset();
+  on((u) => u === 'https://api.schwabapi.com/trader/v1/accounts?fields=positions', [
+    { securitiesAccount: { type: 'MARGIN', accountNumber: '12345498', positions: [{ longQuantity: 410, shortQuantity: 0, marketValue: 132512.1, instrument: { symbol: 'VTI', assetType: 'COLLECTIVE_INVESTMENT', description: 'VANGUARD TOTAL STOCK MKT ETF' } }], currentBalances: { liquidationValue: 146010.22, cashBalance: 13498.12 } }, aggregatedBalance: { liquidationValue: 146010.22 } },
+    { securitiesAccount: { type: 'CASH', accountNumber: '00000042', positions: [], currentBalances: { liquidationValue: 1234.5, cashBalance: 0 } } }
+  ]);
+  on((u) => u === 'https://api.schwabapi.com/trader/v1/userPreference', { accounts: [{ accountNumber: '00000042', nickName: 'Test IRA' }] });
+  const a = await schwab.fetchAccounts('TOKEN');
+  assert.strictEqual(a.length, 2);
+  assert.strictEqual(a[0].value, 146010.22);
+  assert.strictEqual(a[0].holdings[0].sym, 'VTI');
+  assert.strictEqual(a[0].holdings[1].sym, 'Cash');
+  assert.strictEqual(a[0].guessCat, 'invest');
+  assert.strictEqual(a[1].name, 'Test IRA');
+  assert.strictEqual(a[1].guessCat, 'retire');
+  assert.strictEqual(calls[0].headers.Authorization, 'Bearer TOKEN');
+});
+
+/* ---------- Plaid ---------- */
+const PK = { clientId: 'cid', secret: 'sec', env: 'production' };
+test('creates a Plaid hosted link and collects the result', async () => {
+  reset();
+  on((u, b) => u === 'https://production.plaid.com/link/token/create', (u, b) => { assert.deepStrictEqual(b.products, ['transactions']); assert.ok(b.hosted_link.completion_redirect_uri); assert.strictEqual(b.client_id, 'cid'); return { link_token: 'lt', hosted_link_url: 'https://secure.plaid.com/hl/abc' }; });
+  let n = 0;
+  on((u) => u.endsWith('/link/token/get'), () => (++n < 2 ? { link_sessions: [] } : { link_sessions: [{ finished_at: 'x', results: { item_add_results: [{ public_token: 'pub', institution: { name: 'Chase' } }] } }] }));
+  on((u) => u.endsWith('/item/public_token/exchange'), { access_token: 'access-x', item_id: 'item-1' });
+  const l = await plaid.createLink(PK, { kind: 'bank', userId: 'u' });
+  assert.strictEqual(l.url, 'https://secure.plaid.com/hl/abc');
+  const r = await plaid.linkResult(PK, l.linkToken, { sleep: async () => {} });
+  assert.strictEqual(r.items[0].publicToken, 'pub');
+  assert.strictEqual(r.items[0].institution.name, 'Chase');
+  const ex = await plaid.exchange(PK, 'pub');
+  assert.strictEqual(ex.accessToken, 'access-x');
+});
+
+test('notices a cancelled Plaid session', async () => {
+  reset();
+  on((u) => u.endsWith('/link/token/get'), { link_sessions: [{ finished_at: 'x', exit: { error: null } }] });
+  const r = await plaid.linkResult(PK, 'lt', { sleep: async () => {} });
+  assert.ok(r.cancelled);
+});
+
+test('maps Plaid bank, card and investment accounts', async () => {
+  reset();
+  on((u) => u.endsWith('/accounts/get'), { accounts: [
+    { account_id: 'a1', name: 'Checking', mask: '4411', type: 'depository', subtype: 'checking', balances: { current: 1200.5 } },
+    { account_id: 'a2', name: 'Card', mask: '1007', type: 'credit', subtype: 'credit card', balances: { current: 300 } },
+    { account_id: 'a3', name: 'Roth', mask: '0001', type: 'investment', subtype: 'roth', balances: { current: null } }], item: { institution_id: 'ins_1' } });
+  on((u) => u.endsWith('/investments/holdings/get'), { holdings: [{ account_id: 'a3', security_id: 's1', quantity: 10, institution_value: 5000 }], securities: [{ security_id: 's1', ticker_symbol: 'VOO', name: 'Vanguard S&P 500' }] });
+  const r = await plaid.fetchAccounts(PK, 'access', 'invest');
+  const by = Object.fromEntries(r.accounts.map((a) => [a.id, a]));
+  assert.strictEqual(by['plaid:a1'].guessCat, 'cash');
+  assert.strictEqual(by['plaid:a2'].guessCat, 'debt');
+  assert.strictEqual(by['plaid:a3'].guessCat, 'retire');
+  assert.strictEqual(by['plaid:a3'].value, 5000);
+  assert.strictEqual(by['plaid:a3'].holdings[0].sym, 'VOO');
+  assert.strictEqual(r.institutionId, 'ins_1');
+});
+
+test('flags a Plaid login that needs reconnecting', async () => {
+  reset();
+  on((u) => u.endsWith('/accounts/get'), { __status: 400, body: { error_type: 'ITEM_ERROR', error_code: 'ITEM_LOGIN_REQUIRED', error_message: 'the login details of this item have changed', display_message: null } });
+  await assert.rejects(plaid.fetchAccounts(PK, 'access', 'bank'), (e) => e.needsLogin && e.code === 'ITEM_LOGIN_REQUIRED');
+});
+
+test('estimates past bank balances from transactions', async () => {
+  reset();
+  on((u) => u.endsWith('/transactions/sync'), (u, b) => (!b.cursor
+    ? { added: [{ account_id: 'a1', date: '2026-12-15', amount: 50 }, { account_id: 'a1', date: '2026-12-14', amount: -1000 }], has_more: true, next_cursor: 'c1', transactions_update_status: 'HISTORICAL_UPDATE_COMPLETE' }
+    : { added: [{ account_id: 'a1', date: '2026-12-16', amount: 20, pending: true }], has_more: false, next_cursor: 'c2' }));
+  const tx = await plaid.transactionHistory(PK, 'access');
+  assert.strictEqual(tx.length, 3);
+  const h = Object.fromEntries(plaid.balanceHistory(1000, tx, '2026-12-17'));
+  assert.strictEqual(h['2026-12-17'], 1000);
+  assert.strictEqual(h['2026-12-16'], 1000); // pending ignored
+  assert.strictEqual(h['2026-12-15'], 1000);
+  assert.strictEqual(h['2026-12-14'], 1050); // before the $50 spend on the 15th
+  assert.strictEqual(h['2026-12-13'], 50);   // before the $1,000 deposit on the 14th
+});
+
+test('waits while Plaid is still gathering history', async () => {
+  reset();
+  on((u) => u.endsWith('/transactions/sync'), { added: [], has_more: false, next_cursor: '', transactions_update_status: 'NOT_READY' });
+  assert.strictEqual(await plaid.transactionHistory(PK, 'access'), null);
+});
+
+/* ---------- prices ---------- */
+test('reads CoinGecko prices with an optional key', async () => {
+  reset();
+  on((u) => u.startsWith('https://api.coingecko.com/api/v3/simple/price?ids=bitcoin%2Csolana'), { bitcoin: { usd: 96000, usd_24h_change: 1.5 }, solana: { usd: 140 } });
+  const r = await prices.spot(['bitcoin', 'solana'], 'DEMO');
+  assert.strictEqual(r.px.bitcoin, 96000);
+  assert.strictEqual(r.ch.bitcoin, 1.5);
+  assert.strictEqual(calls[0].headers['x-cg-demo-api-key'], 'DEMO');
+});
+
+/* ---------- totals ---------- */
+test('adds up net worth, subtracting cards and leaving out excluded accounts', () => {
+  const sources = [
+    { id: 's', accounts: [{ cat: 'invest', value: 100 }, { cat: 'retire', value: 50 }, { cat: 'invest', value: 999, excluded: true }] },
+    { id: 'b', accounts: [{ cat: 'cash', value: 20 }, { cat: 'debt', value: 5 }] },
+    { id: 'w', accounts: [{ cat: 'crypto', fromHoldings: true, holdings: [{ kind: 'crypto', sym: 'ETH', qty: 2, cg: 'ethereum', usd: 1 }, { kind: 'crypto', sym: 'SPAM', qty: 1, usd: 1000 }, { kind: 'crypto', sym: 'HL-PERPS', qty: null, usd: 7 }] }] }
+  ];
+  const t = Calc.totals(sources, { ethereum: 10 }, ['SPAM']);
+  assert.strictEqual(t.by.crypto, 27);
+  assert.strictEqual(t.total, 100 + 50 + 20 - 5 + 27);
+  assert.strictEqual(t.src.b, 15);
+});
+
+/* ---------- storage ---------- */
+test('keeps keys encrypted and data readable', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'amm-'));
+  const fake = { available: () => true, encrypt: (s) => Buffer.from(s.split('').reverse().join('')), decrypt: (b) => b.toString().split('').reverse().join('') };
+  const st = createStore(dir, fake);
+  st.setSecret('plaid.secret', 'abc123');
+  assert.strictEqual(st.getSecret('plaid.secret'), 'abc123');
+  assert.ok(!fs.readFileSync(path.join(dir, 'secrets.json'), 'utf8').includes('abc123'));
+  const d = st.load(); d.sources.push({ id: 'x' }); st.save(d);
+  assert.strictEqual(st.load().sources[0].id, 'x');
+  st.setSecret('plaid.secret', null);
+  assert.strictEqual(st.getSecret('plaid.secret'), null);
+  const off = createStore(dir, { ...fake, available: () => false });
+  assert.throws(() => off.setSecret('k', 'v'));
+});
+
+test('the data file is encrypted, and an old plain one is moved in', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'amm-'));
+  const fake = { available: () => true, encrypt: (s) => Buffer.from('ENC' + Buffer.from(s).toString('base64')), decrypt: (b) => Buffer.from(b.toString().slice(3), 'base64').toString() };
+  fs.writeFileSync(path.join(dir, 'data.json'), JSON.stringify({ sources: [{ id: 'old', addr: 'SECRETADDR' }] }));
+  const st = createStore(dir, fake);
+  assert.strictEqual(st.load().sources[0].id, 'old', 'old plain data is read');
+  assert.ok(!fs.existsSync(path.join(dir, 'data.json')), 'and the plain file is gone');
+  assert.ok(!fs.readFileSync(path.join(dir, 'data.enc'), 'utf8').includes('SECRETADDR'));
+  const d = st.load(); d.sources.push({ id: 'new' }); st.save(d);
+  assert.deepStrictEqual(createStore(dir, fake).load().sources.map((x) => x.id), ['old', 'new']);
+  // A file that can't be decrypted is kept aside, not overwritten.
+  const bad = createStore(dir, { ...fake, decrypt: () => { throw new Error('no'); } });
+  assert.deepStrictEqual(bad.load().sources, []);
+  assert.ok(fs.readdirSync(dir).some((f) => f.startsWith('data.enc.broken-')));
+});
+
+test('only known contracts and mints are priced as the real coin, and a price far from the real coin is a copy', () => {
+  const T = require('../src/tokens');
+  assert.strictEqual(T.evmId('Arbitrum', '0x' + 'af88d065e77c8cc2239327c5edb3a432268e5831'.toUpperCase()), 'usd-coin', 'case does not matter');
+  assert.strictEqual(T.evmId('Arbitrum', '0x' + '9'.repeat(40)), null, 'an unknown contract is not USDC, whatever its ticker');
+  assert.strictEqual(T.evmId('Base', '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48'), null, 'a contract counts only on its own network');
+  assert.strictEqual(T.solId('constructor'), null);
+  for (const [chain, m] of Object.entries(T.EVM)) for (const a of Object.keys(m)) assert.ok(/^0x[0-9a-f]{40}$/.test(a), chain + ' ' + a);
+  const fake = { kind: 'crypto', sym: 'USDT', qty: 1000, price: 1, usd: 1000, cg: null, key: 'Ethereum:0xfake' };
+  assert.strictEqual(Calc.counts(fake, {}), false, 'a reader that found no known contract sets cg null');
+  const copy = { kind: 'crypto', sym: 'UBTC', qty: 1, price: 30000, usd: 30000, cg: 'bitcoin', key: 'hl:spot:UBTC' };
+  assert.strictEqual(Calc.counts(copy, { px: { bitcoin: 100000 } }), false, 'venue price 70% under the real coin');
+  assert.ok(/copy/.test(Calc.pricing(copy, { px: { bitcoin: 100000 } }).reason));
+  assert.strictEqual(Calc.counts({ ...copy, price: 99500 }, { px: { bitcoin: 100000 } }), true);
+  assert.strictEqual(Calc.counts({ ...copy, price: 30000 }, { include: ['hl:spot:UBTC'], px: { bitcoin: 100000 } }), true, 'Pat can still count it by hand');
+});
+
+(async () => {
+  let fail = 0;
+  for (const [name, fn] of tests) {
+    try { await fn(); console.log('ok   ' + name); } catch (e) { fail++; console.log('FAIL ' + name + '\n     ' + (e.stack || e).split('\n').slice(0, 4).join('\n     ')); }
+  }
+  console.log(`\n${tests.length - fail}/${tests.length} passed`);
+  process.exit(fail ? 1 : 0);
+})();

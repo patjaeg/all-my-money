@@ -1,0 +1,363 @@
+// Reads wallet balances from free public sources. No key is needed, except the optional free Alchemy key
+// that widens coverage of Ethereum layer-2 networks.
+const { req } = require('../net');
+const { cgFor, detect } = require('../calc');
+const { evmId, solId, nativeId } = require('../tokens');
+
+const ALCHEMY_NETWORKS = [
+  ['eth-mainnet', 'Ethereum'], ['base-mainnet', 'Base'], ['arb-mainnet', 'Arbitrum'], ['opt-mainnet', 'Optimism'],
+  ['matic-mainnet', 'Polygon'], ['zksync-mainnet', 'zkSync'], ['linea-mainnet', 'Linea'], ['scroll-mainnet', 'Scroll'],
+  ['blast-mainnet', 'Blast'], ['unichain-mainnet', 'Unichain'], ['bnb-mainnet', 'BNB Chain'], ['avax-mainnet', 'Avalanche'],
+  ['hyperliquid-mainnet', 'HyperEVM']
+];
+// Used without a key. Each is a public Blockscout explorer.
+const BLOCKSCOUT = [
+  ['https://eth.blockscout.com', 'Ethereum', 'ETH'],
+  ['https://base.blockscout.com', 'Base', 'ETH'],
+  ['https://arbitrum.blockscout.com', 'Arbitrum', 'ETH'],
+  ['https://explorer.optimism.io', 'Optimism', 'ETH'],
+  ['https://unichain.blockscout.com', 'Unichain', 'ETH']
+];
+
+const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+const fromUnits = (raw, dec) => {
+  try {
+    const big = typeof raw === 'string' && raw.startsWith('0x') ? BigInt(raw) : BigInt(String(raw).split('.')[0] || '0');
+    const d = BigInt(10) ** BigInt(Number(dec) || 0);
+    const whole = big / d, frac = big % d;
+    return Number(whole) + Number(frac) / Number(d);
+  } catch { return 0; }
+};
+
+// Token rows that look like spam: priced far above what trades in a day.
+function looksFake(usd, volume24h) {
+  return usd > 1000 && volume24h != null && Number.isFinite(volume24h) && usd > 2 * volume24h;
+}
+
+// Airdropped scam tokens often put a web address or a "claim your reward" line in their name. Never show it.
+const LURE = /https?:|www\.|t\.me|\.(com|io|xyz|net|org|app|finance|gift|site|top|vip|live|link|info|cc|me)\b|claim|reward|airdrop|visit|voucher|redeem/i;
+const clean = (t, fallback) => (t && LURE.test(String(t)) ? fallback : t);
+
+function row(sym, name, qty, price, chain, extra = {}) {
+  sym = clean(sym, 'HIDDEN');
+  name = clean(name, 'Token name hidden (looks like an ad)');
+  const usd = price != null ? qty * price : (extra.usd != null ? extra.usd : null);
+  return { kind: 'crypto', sym: String(sym || '?'), name: name || sym, qty, price: price ?? null, usd: usd ?? 0, chain, cg: cgFor(sym), ...extra };
+}
+
+/* ---------- Ethereum-style ---------- */
+async function evmAlchemy(addr, key) {
+  const out = [], warn = [], failed = [];
+  for (let i = 0; i < ALCHEMY_NETWORKS.length; i += 5) {
+    const nets = ALCHEMY_NETWORKS.slice(i, i + 5);
+    let pageKey;
+    for (let page = 0; page < 10; page++) {
+      const body = { addresses: [{ address: addr, networks: nets.map((n) => n[0]) }], withMetadata: true, withPrices: true, includeNativeTokens: true, includeErc20Tokens: true };
+      if (pageKey) body.pageKey = pageKey;
+      const r = await req(`https://api.g.alchemy.com/data/v1/${encodeURIComponent(key)}/assets/tokens/by-address`, { method: 'POST', json: body });
+      for (const pe of (r && r.error && r.error.partialErrors) || []) {
+        const net = ALCHEMY_NETWORKS.find((n) => n[0] === pe.network);
+        warn.push(net ? net[1] : 'a network');
+        // Unknown this time: keep that network's last values. Without a network name, every network in this batch.
+        for (const n of net ? [net] : nets) if (!failed.includes(n[0] + ':')) failed.push(n[0] + ':');
+      }
+      for (const t of (r && r.data && r.data.tokens) || []) {
+        const md = t.tokenMetadata || {};
+        const chain = (ALCHEMY_NETWORKS.find((n) => n[0] === t.network) || [t.network, t.network])[1];
+        const native = !t.tokenAddress;
+        const sym = native ? (t.network === 'matic-mainnet' ? 'POL' : t.network === 'bnb-mainnet' ? 'BNB' : t.network === 'avax-mainnet' ? 'AVAX' : t.network === 'hyperliquid-mainnet' ? 'HYPE' : 'ETH') : md.symbol;
+        const dec = native ? 18 : md.decimals;
+        if (dec == null || !sym) continue;
+        const qty = fromUnits(t.tokenBalance || '0x0', dec);
+        if (!qty) continue;
+        const p = (t.tokenPrices || []).find((x) => String(x.currency).toLowerCase() === 'usd');
+        const price = p ? num(p.value) : null;
+        const cg = native ? nativeId(sym) : evmId(chain, t.tokenAddress);
+        if (price == null && !cg) continue; // no price and not a known contract: almost always spam
+        out.push(row(sym, md.name || sym, qty, price, chain, { key: t.network + ':' + (t.tokenAddress || 'native'), cg }));
+      }
+      pageKey = r && r.data && r.data.pageKey;
+      if (!pageKey) break;
+    }
+  }
+  return { holdings: out, warn, failed };
+}
+
+async function evmBlockscout(addr) {
+  const out = [], warn = [], failed = [];
+  await Promise.all(BLOCKSCOUT.map(async ([base, chain, nativeSym]) => {
+    try {
+      const [info, toks] = await Promise.all([
+        req(`${base}/api/v2/addresses/${addr}`).catch((e) => { if (e.status === 404) return null; throw e; }),
+        req(`${base}/api/v2/addresses/${addr}/token-balances`).catch((e) => { if (e.status === 404) return []; throw e; })
+      ]);
+      if (info && info.coin_balance) {
+        const qty = fromUnits(info.coin_balance, 18);
+        if (qty) out.push(row(nativeSym, nativeSym === 'ETH' ? 'Ether' : nativeSym, qty, info.exchange_rate != null ? num(info.exchange_rate) : null, chain, { key: chain + ':native', cg: nativeId(nativeSym) }));
+      }
+      for (const t of Array.isArray(toks) ? toks : []) {
+        const tk = t.token || {};
+        if (tk.type !== 'ERC-20' || tk.exchange_rate == null) continue;
+        if (tk.reputation && tk.reputation !== 'ok') continue;
+        const qty = fromUnits(t.value, tk.decimals);
+        if (!qty) continue;
+        const price = num(tk.exchange_rate), usd = qty * price;
+        if (looksFake(usd, tk.volume_24h != null ? num(tk.volume_24h) : null)) continue;
+        const contract = tk.address_hash || tk.address;
+        out.push(row(tk.symbol, tk.name, qty, price, chain, { key: chain + ':' + contract, cg: evmId(chain, contract) }));
+      }
+    } catch { warn.push(chain); failed.push(chain + ':'); } // keep this network's last values
+  }));
+  return { holdings: out, warn, failed };
+}
+
+async function hyperEvmNative(addr) {
+  const r = await req('https://rpc.hyperliquid.xyz/evm', { method: 'POST', json: { jsonrpc: '2.0', id: 1, method: 'eth_getBalance', params: [addr, 'latest'] } });
+  const qty = fromUnits(r && r.result ? r.result : '0x0', 18);
+  return qty ? [row('HYPE', 'HYPE on HyperEVM', qty, null, 'HyperEVM', { key: 'hyperevm:native', cg: 'hyperliquid' })] : [];
+}
+
+/* ---------- Hyperliquid ---------- */
+const hl = (body) => req('https://api.hyperliquid.xyz/info', { method: 'POST', json: body });
+
+// Spot prices in USD from every spot pair, not only pairs quoted in USDC: a token quoted in USDT0, USDH or HYPE
+// gets its price through that quote token.
+function hlSpotPrices(meta) {
+  const px = { USDC: 1 };
+  if (!Array.isArray(meta) || !meta[0]) return px;
+  const tokens = meta[0].tokens || [], universe = meta[0].universe || [], ctxs = meta[1] || [];
+  const byIndex = {};
+  for (const t of tokens) byIndex[t.index] = t.name;
+  const pairs = universe.map((u, i) => ({ base: byIndex[u.tokens && u.tokens[0]], quote: byIndex[u.tokens && u.tokens[1]], p: num((ctxs[i] || {}).midPx || (ctxs[i] || {}).markPx), vol: num((ctxs[i] || {}).dayNtlVlm) }))
+    .filter((x) => x.base && x.quote && x.p > 0)
+    .sort((a, b) => (a.quote === 'USDC' ? -1 : 0) - (b.quote === 'USDC' ? -1 : 0) || b.vol - a.vol);
+  for (let pass = 0; pass < 3; pass++) for (const x of pairs) if (px[x.base] == null && px[x.quote] != null) px[x.base] = x.p * px[x.quote];
+  return px;
+}
+
+// Reads everything Hyperliquid holds for an address. Returns the rows, plus out.warn (what couldn't be read,
+// in words) and out.failed (row keys or key prefixes ending in ':' whose values are unknown this time, so the
+// app keeps their last good values instead of counting them as zero).
+async function hyperliquid(addr) {
+  const user = String(addr).toLowerCase(); // Hyperliquid keys accounts by the lower-case address
+  const warn = [], failed = [];
+  const miss = (what, key) => { if (!warn.includes(what)) warn.push(what); if (!failed.includes(key)) failed.push(key); };
+  const NONE = Symbol('failed');
+  const get = (body) => hl(body).catch(() => NONE);
+  const [mode, spot, perps, meta, stake, vaults, earn, portfolio, dexes] = await Promise.all([
+    get({ type: 'userAbstraction', user }),
+    hl({ type: 'spotClearinghouseState', user }), // must work, or the whole Hyperliquid read fails
+    get({ type: 'clearinghouseState', user }),
+    hl({ type: 'spotMetaAndAssetCtxs' }),
+    get({ type: 'delegatorSummary', user }),
+    get({ type: 'userVaultEquities', user }),
+    get({ type: 'borrowLendUserState', user }),
+    get({ type: 'portfolio', user }),
+    get({ type: 'perpDexs' })
+  ]);
+  const px = hlSpotPrices(meta);
+  const tokenName = {};
+  if (Array.isArray(meta) && meta[0]) for (const t of meta[0].tokens || []) tokenName[t.index] = t.name;
+  const coinRow = (sym, name, qty, chain, key) => row(sym, name, qty, px[sym] ?? null, chain, { key });
+  // Only tokens with a reliable price count, here and in the app's total (see Calc.pricing); MAX-style airdrops don't.
+  const sum = (rows) => rows.reduce((t, h) => t + (h.usdRow || cgFor(h.sym) ? h.usd || 0 : 0), 0);
+  const official = portfolio === NONE ? null : hlPortfolioValue(portfolio);
+  const near = (a, b) => Math.abs(a - b) <= Math.max(5, 0.02 * Math.abs(b));
+
+  // Spot (and, for unified and portfolio-margin accounts, all collateral). Borrowed amounts come back negative.
+  const spotRows = [];
+  for (const b of (spot && spot.balances) || []) {
+    const qty = num(b.total);
+    if (qty) spotRows.push(coinRow(b.coin, b.coin, qty, 'Hyperliquid', 'hl:spot:' + b.coin));
+  }
+
+  // Perps: the main exchange plus builder-deployed (HIP-3) exchanges. A standard account's perps value is
+  // separate money; a unified or portfolio-margin account keeps its collateral in spot, so only open profit counts.
+  if (dexes === NONE) miss('Hyperliquid perps', 'hl:perps');
+  const extraDexes = (Array.isArray(dexes) ? dexes : []).filter((d) => d && d.name).map((d) => d.name);
+  const dexStates = await Promise.all(extraDexes.map((dex) => get({ type: 'clearinghouseState', user, dex })));
+  if (perps === NONE || dexStates.includes(NONE)) miss('Hyperliquid perps', 'hl:perps');
+  const states = [perps, ...dexStates].filter((r) => r && r !== NONE);
+  const asStandard = states.reduce((t, r) => t + num(r.marginSummary && r.marginSummary.accountValue), 0);
+  const asUnified = states.reduce((t, r) => t + (r.assetPositions || []).reduce((u, p) => u + num(p.position && p.position.unrealizedPnl), 0), 0);
+  let unified = null;
+  if (mode !== NONE && mode != null) unified = mode === 'unifiedAccount' || mode === 'portfolioMargin' || (typeof mode === 'object' && /unified|portfolio/i.test(JSON.stringify(mode)));
+  else if (mode == null) unified = false; // no answer means the default account type
+
+  // Vaults (including HLP).
+  if (vaults === NONE) miss('Hyperliquid vaults', 'hl:vaults');
+  const vEq = (Array.isArray(vaults) ? vaults : []).reduce((t, v) => t + num(v.equity), 0);
+  const vaultRows = vEq ? [{ kind: 'crypto', sym: 'HL-VAULTS', name: 'Hyperliquid vaults (incl. HLP)', qty: null, price: null, usd: vEq, chain: 'Hyperliquid', cg: null, key: 'hl:vaults', usdRow: true }] : [];
+
+  // Hyperliquid Earn (lending). Lent tokens may or may not already be inside the spot balance.
+  if (earn === NONE) miss('Hyperliquid Earn', 'hl:earn:');
+  const earnRows = [];
+  for (const [tok, st] of (earn && earn !== NONE && earn.tokenToState) || []) {
+    const sym = tokenName[tok] || 'Token ' + tok;
+    const supplied = num(st && st.supply && st.supply.value);
+    if (supplied) earnRows.push(row(sym, sym + ' in Hyperliquid Earn', supplied, px[sym] ?? null, 'Hyperliquid Earn', { key: 'hl:earn:' + sym }));
+  }
+
+  // Staked HYPE is held apart from the trading account.
+  if (stake === NONE) miss('Hyperliquid staking', 'hl:staked');
+  const stakeRows = [];
+  if (stake && stake !== NONE) {
+    const staked = num(stake.delegated) + num(stake.undelegated) + num(stake.totalPendingWithdrawal);
+    if (staked) stakeRows.push(row('HYPE', 'Staked HYPE', staked, px.HYPE ?? null, 'Hyperliquid staking', { key: 'hl:staked' }));
+  }
+
+  // Pick the reading that fits Hyperliquid's own account total, if it gave one. Its total covers spot, perps and
+  // vaults; whether it covers staking or lending isn't documented, so each choice is tried with and without them.
+  const perpChoices = unified == null ? [false, true] : [unified];
+  const earnChoices = earnRows.length ? [false, true] : [false];
+  let best = null;
+  for (const u of perpChoices) for (const e of earnChoices) for (const st of [false, true]) {
+    const v = sum(spotRows) + (u ? asUnified : asStandard) + vEq + (e ? sum(earnRows) : 0) + (st ? sum(stakeRows) : 0);
+    const d = official == null ? 0 : Math.abs(v - official);
+    // On a tie, prefer the reading Hyperliquid named, then the one without lending counted twice.
+    if (!best || d < best.d - 1e-9) best = { u, e, d, v };
+  }
+  if (unified == null) {
+    if (official == null && asStandard !== asUnified) miss('Hyperliquid account type', 'hl:perps');
+    else if (official != null) unified = best.u;
+    else unified = false;
+  }
+  const useEarn = official == null ? earnRows.length > 0 && !spotRows.length : best.e;
+
+  const out = [...spotRows];
+  if (!failed.includes('hl:perps')) {
+    const perpUsd = unified ? asUnified : asStandard;
+    if (perpUsd) out.push({ kind: 'crypto', sym: 'HL-PERPS', name: unified ? 'Hyperliquid perps, open profit or loss' : 'Hyperliquid perps account', qty: null, price: null, usd: perpUsd, chain: 'Hyperliquid', cg: null, key: 'hl:perps', usdRow: true });
+  }
+  out.push(...vaultRows);
+  if (useEarn) out.push(...earnRows);
+  out.push(...stakeRows);
+
+  // Never add money from the cross-check. If nothing fits Hyperliquid's total, say so instead.
+  if (official != null && !failed.length && best.d > Math.max(5, 0.02 * Math.abs(official))) {
+    out.mismatch = { official, listed: best.v };
+    warn.push('Hyperliquid\u2019s own total differs by $' + Math.round(Math.abs(official - best.v)).toLocaleString('en-US'));
+  }
+  out.warn = warn;
+  out.failed = failed;
+  return out;
+}
+
+// Latest value of Hyperliquid's own account-value history (spot plus perps), or null.
+function hlPortfolioValue(p) {
+  if (!Array.isArray(p)) return null;
+  const pick = (name) => { const e = p.find((x) => Array.isArray(x) && x[0] === name); const h = e && e[1] && e[1].accountValueHistory; return Array.isArray(h) && h.length ? num(h[h.length - 1][1]) : null; };
+  const v = pick('day') ?? pick('week') ?? pick('allTime');
+  return v != null && isFinite(v) ? v : null;
+}
+
+/* ---------- Solana ---------- */
+const SOL_MINT = 'So11111111111111111111111111111111111111112';
+const TOKEN_PROGRAMS = ['TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'];
+
+async function solana(addr, rpc) {
+  const url = rpc || 'https://api.mainnet-beta.solana.com';
+  let id = 0;
+  const call = async (method, params) => {
+    const r = await req(url, { method: 'POST', json: { jsonrpc: '2.0', id: ++id, method, params } });
+    if (r && r.error) throw new Error('Solana: ' + (r.error.message || 'request failed'));
+    return r.result;
+  };
+  const bal = await call('getBalance', [addr]);
+  const amounts = {}; // mint -> qty
+  amounts[SOL_MINT] = num(bal && bal.value) / 1e9;
+  for (const prog of TOKEN_PROGRAMS) {
+    const r = await call('getTokenAccountsByOwner', [addr, { programId: prog }, { encoding: 'jsonParsed' }]);
+    for (const a of (r && r.value) || []) {
+      const info = a.account && a.account.data && a.account.data.parsed && a.account.data.parsed.info;
+      if (!info) continue;
+      const q = num(info.tokenAmount && info.tokenAmount.uiAmountString != null ? info.tokenAmount.uiAmountString : info.tokenAmount && info.tokenAmount.uiAmount);
+      if (q) amounts[info.mint] = (amounts[info.mint] || 0) + q;
+    }
+  }
+  // Native staked SOL, where this wallet is the withdraw authority. Some public servers refuse this, so it's optional.
+  let staked = 0, stakeErr = false;
+  try {
+    const r = await call('getProgramAccounts', ['Stake11111111111111111111111111111111111111', { encoding: 'base64', dataSlice: { offset: 0, length: 0 }, filters: [{ memcmp: { offset: 44, bytes: addr } }] }]);
+    for (const a of r || []) staked += num(a.account && a.account.lamports) / 1e9;
+  } catch { stakeErr = true; }
+
+  const mints = Object.keys(amounts).filter((m) => amounts[m]);
+  const meta = {};
+  let priceErr = false;
+  for (let i = 0; i < mints.length; i += 90) {
+    const list = await req('https://lite-api.jup.ag/tokens/v2/search?query=' + mints.slice(i, i + 90).map(encodeURIComponent).join(',')).catch(() => { priceErr = true; return []; });
+    for (const t of Array.isArray(list) ? list : []) meta[t.id] = t;
+  }
+  const out = [], failed = [];
+  for (const m of mints) {
+    const t = meta[m] || {};
+    if (priceErr && m !== SOL_MINT && !meta[m]) { failed.push('sol:' + m); continue; } // unknown this time: keep the last value
+    const sym = m === SOL_MINT ? 'SOL' : t.symbol;
+    const price = t.usdPrice != null ? num(t.usdPrice) : null;
+    const cg = m === SOL_MINT ? 'solana' : solId(m); // by mint, never by ticker
+    if (!sym || (price == null && !cg)) continue;
+    const usd = price != null ? amounts[m] * price : 0;
+    if (m !== SOL_MINT && t.liquidity != null && usd > 1000 && num(t.liquidity) < usd) continue; // can't be real
+    out.push(row(sym, m === SOL_MINT ? 'Solana' : t.name, amounts[m], price, 'Solana', { key: 'sol:' + m, cg }));
+  }
+  if (staked) {
+    const p = meta[SOL_MINT] && meta[SOL_MINT].usdPrice != null ? num(meta[SOL_MINT].usdPrice) : null;
+    out.push(row('SOL', 'Staked SOL', staked, p, 'Solana staking', { key: 'sol:staked', cg: 'solana' }));
+  }
+  const warn = [];
+  if (stakeErr) { warn.push('staked SOL'); failed.push('sol:staked'); }
+  if (priceErr) warn.push('Solana token prices');
+  return { holdings: out, warn, failed, incomplete: failed.length > 0 };
+}
+
+/* ---------- Bitcoin and Zcash ---------- */
+async function bitcoin(addr) {
+  let r;
+  try { r = await req(`https://mempool.space/api/address/${encodeURIComponent(addr)}`); }
+  catch { r = await req(`https://blockstream.info/api/address/${encodeURIComponent(addr)}`); }
+  const c = r.chain_stats || {}, m = r.mempool_stats || {};
+  const sats = num(c.funded_txo_sum) - num(c.spent_txo_sum) + num(m.funded_txo_sum) - num(m.spent_txo_sum);
+  return [row('BTC', 'Bitcoin', sats / 1e8, null, 'Bitcoin', { key: 'btc:' + addr })];
+}
+
+async function zcash(addr) {
+  const r = await req(`https://api.blockchair.com/zcash/dashboards/address/${encodeURIComponent(addr)}`);
+  const d = r && r.data && (r.data[addr] || Object.values(r.data)[0]);
+  const zats = d && d.address ? num(d.address.balance) : 0;
+  return [row('ZEC', 'Zcash', zats / 1e8, null, 'Zcash', { key: 'zec:' + addr })];
+}
+
+// Reads one wallet. Returns { holdings, warn }.
+async function readWallet(src, opts = {}) {
+  const addr = String(src.addr || '').trim();
+  // The saved network must match the address format, so a tampered data file can't send an address somewhere else.
+  const det = detect(addr).chain;
+  if (src.chain !== 'zcash-shielded' && det !== src.chain) throw new Error("This address doesn't match its network. Remove it and add it again.");
+  switch (src.chain) {
+    case 'evm': {
+      const warn = [];
+      const tasks = [
+        (opts.alchemyKey ? evmAlchemy(addr, opts.alchemyKey) : evmBlockscout(addr)).catch((e) => {
+          if (opts.alchemyKey && e.status === 401) throw new Error('Alchemy rejected the key. Check it in Settings.');
+          const all = opts.alchemyKey ? ALCHEMY_NETWORKS.map((n) => n[0] + ':') : BLOCKSCOUT.map((b) => b[1] + ':');
+          return { holdings: [], warn: ['Ethereum networks'], failed: all };
+        }),
+        hyperliquid(addr).then((h) => ({ holdings: [...h], warn: h.warn || [], failed: h.failed || [] })).catch(() => ({ holdings: [], warn: ['Hyperliquid'], failed: ['hl:'] })),
+        opts.alchemyKey ? Promise.resolve({ holdings: [], warn: [] }) : hyperEvmNative(addr).then((h) => ({ holdings: h, warn: [] })).catch(() => ({ holdings: [], warn: ['HyperEVM'], failed: ['hyperevm:'] }))
+      ];
+      const parts = await Promise.all(tasks);
+      const holdings = [], failed = [];
+      for (const p of parts) { holdings.push(...p.holdings); warn.push(...p.warn); failed.push(...(p.failed || [])); }
+      if (holdings.length === 0 && warn.length >= 2) throw new Error("Couldn't reach the wallet sources: " + warn.join(', '));
+      return { holdings, warn, failed, incomplete: failed.length > 0 };
+    }
+    case 'solana': return solana(addr, opts.solanaRpc);
+    case 'bitcoin': return { holdings: await bitcoin(addr), warn: [] };
+    case 'zcash': return { holdings: await zcash(addr), warn: [] };
+    case 'zcash-shielded': return { holdings: [row('ZEC', 'Zcash (shielded)', num(src.qty), null, 'Zcash', { key: 'zec:shielded' })], warn: [] };
+    default: throw new Error('Unknown network');
+  }
+}
+
+module.exports = { clean, readWallet, hyperliquid, hlSpotPrices, hlPortfolioValue, solana, evmBlockscout, evmAlchemy, bitcoin, zcash, fromUnits, looksFake };

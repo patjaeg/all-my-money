@@ -1,0 +1,88 @@
+{
+  "name": "all-my-money",
+  "version": "1.1.0",
+  "description": "One view of every account: Schwab, bank and crypto, kept current on your own PC.",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "demo": "AMM_DEMO=1 electron .",
+    "test": "node test/run.js",
+    "dist": "electron-builder --win nsis --x64 --publish never"
+  },
+  "keywords": [],
+  "author": "All My Money",
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "electron": "^45.8.1",
+    "electron-builder": "^26.18.0"
+  },
+  "productName": "All My Money",
+  "private": true,
+  "build": {
+    "appId": "com.allmymoney.app",
+    "productName": "All My Money",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "!src/shot.js",
+      "!src/demo.js",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "All-My-Money-Setup-${version}.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "All My Money",
+      "uninstallDisplayName": "All My Money",
+      "deleteAppDataOnUninstall": false
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "patjaeg",
+        "repo": "all-my-money",
+        "releaseType": "release"
+      }
+    ],
+    "electronFuses": {
+      "runAsNode": false,
+      "enableCookieEncryption": true,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true,
+      "grantFileProtocolExtraPrivileges": false,
+      "loadBrowserProcessSpecificV8Snapshot": false
+    },
+    "asar": true
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  },
+  "overrides": {
+    "electron-updater": {
+      "semver": "7.8.6"
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/patjaeg/all-my-money.git"
+  }
+}
