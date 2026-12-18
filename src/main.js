@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, safeStorage, Tray, Menu, Notification, shell, nativeImage, net, session, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, safeStorage, Tray, Menu, Notification, shell, nativeImage, net, session, dialog, protocol } = require('electron');
 const path = require('path');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -402,6 +402,25 @@ function showWindow() {
   if (!win || win.isDestroyed()) createWindow(true);
   else { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
 }
+// The window's own page is served from app://bundle/, not file://. The file-protocol fuse stays off, so file://
+// pages get no extra powers (and can't read inside app.asar). Only these four files can be served, read from the
+// signed app.asar; any other address gets a 404.
+const APP_ORIGIN = 'app://bundle';
+const APP_FILES = {
+  '/renderer/index.html': ['renderer/index.html', 'text/html; charset=utf-8'],
+  '/renderer/style.css': ['renderer/style.css', 'text/css; charset=utf-8'],
+  '/renderer/app.js': ['renderer/app.js', 'text/javascript; charset=utf-8'],
+  '/calc.js': ['calc.js', 'text/javascript; charset=utf-8']
+};
+function serveApp(req) {
+  let u;
+  try { u = new URL(req.url); } catch { return new Response('', { status: 400 }); }
+  const f = u.protocol === 'app:' && u.host === 'bundle' && req.method === 'GET' && Object.prototype.hasOwnProperty.call(APP_FILES, u.pathname) ? APP_FILES[u.pathname] : null;
+  if (!f) return new Response('', { status: 404 });
+  return new Response(fs.readFileSync(path.join(__dirname, f[0])), { headers: { 'content-type': f[1], 'x-content-type-options': 'nosniff' } });
+}
+function isAppPage(url) { try { const x = new URL(url); return x.protocol === 'app:' && x.host === 'bundle' && x.pathname === '/renderer/index.html'; } catch { return false; } }
+
 function createWindow(show) {
   win = new BrowserWindow({
     width: 1280, height: 880, minWidth: 900, minHeight: 600, show: false, title: 'All My Money', backgroundColor: '#ffffff',
@@ -410,10 +429,12 @@ function createWindow(show) {
   });
   // The window itself never goes online: every request it makes, other than its own files, is cancelled.
   // (All data comes from the main process through the allowlist in net.js.)
-  win.webContents.session.webRequest.onBeforeRequest((d, next) => next({ cancel: !/^(file|devtools|chrome-extension):/.test(d.url) }));
+  const ses = win.webContents.session;
+  if (!ses.protocol.isProtocolHandled('app')) ses.protocol.handle('app', serveApp);
+  ses.webRequest.onBeforeRequest((d, next) => next({ cancel: !(d.url.startsWith(APP_ORIGIN + '/') || /^(devtools|chrome-extension):/.test(d.url)) }));
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
-  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  win.loadURL(APP_ORIGIN + '/renderer/index.html');
   win.once('ready-to-show', () => { if (show) win.show(); });
   win.on('show', () => tick(false));
   win.on('close', (e) => { if (!quitting) { e.preventDefault(); win.hide(); } });
@@ -435,7 +456,7 @@ function handle(name, fn) {
     if (!win || e.sender !== win.webContents) throw new Error('Not allowed');
     // Only the app's own page, in its top frame, may ask for anything.
     const f = e.senderFrame;
-    if (!f || f !== win.webContents.mainFrame || !String(f.url).startsWith('file://')) throw new Error('Not allowed');
+    if (!f || f !== win.webContents.mainFrame || !isAppPage(f.url)) throw new Error('Not allowed');
     try { return await fn(arg || {}); } catch (err) { return { ok: false, msg: err.message || String(err) }; }
   });
 }
@@ -568,6 +589,9 @@ function smokeTest() {
 }
 
 /* ---------- start ---------- */
+// Must happen before the app is ready. standard + secure gives the page a normal origin (app://bundle) that the
+// page's CSP 'self' matches; no fetch, CORS, service-worker or streaming privileges are granted.
+protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true } }]);
 app.on('second-instance', showWindow);
 app.on('window-all-closed', (e) => e.preventDefault());
 app.on('before-quit', () => { quitting = true; });

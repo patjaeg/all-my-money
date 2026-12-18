@@ -573,6 +573,16 @@ test('rows saved by an older version price by ticker only for native coins and H
   assert.strictEqual(Calc.counts({ ...old('Arbitrum:0xaf88', 'USDC', 'usd-coin'), pv: 2 }, {}), true, 'a new row keeps its contract-based id');
 });
 
+test('the window page comes from app://bundle with the file-protocol fuse off', () => {
+  const pkg = require('../package.json');
+  assert.strictEqual(pkg.build.electronFuses.grantFileProtocolExtraPrivileges, false);
+  const main = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
+  assert.ok(!/loadFile\(/.test(main), 'no file:// page');
+  assert.ok(!/'file:\/\//.test(main), 'no file:// sender check');
+  const files = main.slice(main.indexOf('const APP_FILES = {'), main.indexOf('};', main.indexOf('const APP_FILES = {')));
+  assert.deepStrictEqual((files.match(/^  '([^']+)':/gm) || []).map((l) => l.trim().slice(1, -2)).sort(), ['/calc.js', '/renderer/app.js', '/renderer/index.html', '/renderer/style.css']);
+});
+
 test('update-keys.json holds only Ed25519 public keys', () => {
   const nodeCrypto = require('crypto');
   const { keys } = require('../src/update-keys.json');
