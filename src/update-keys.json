@@ -1,1 +1,1 @@
-{ "_note": "Public keys (Ed25519, SPKI DER in base64) that may sign updates. Made on the owner's PC with tools/sign-release.js --init. Empty means this copy refuses every update.", "keys": [] }
+{"_note":"Public keys (Ed25519, SPKI DER in base64) that may sign updates. Made on the owner's PC with tools/sign-release.js --init. Empty means this copy refuses every update.","keys":[{"id":"main","spki":"MCowBQYDK2VwAyEAq3bwqaP2M57/2f6Y6xnmwbJCuiYeU4R5PYAfld4zbS4="},{"id":"backup","spki":"MCowBQYDK2VwAyEAMRvgIIpB3ObWSaIw2E6+Z80xXStQxNBXVqnMh2reQ/0="}]}
