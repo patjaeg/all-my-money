@@ -15,7 +15,9 @@ class HttpError extends Error {
 }
 
 const http = { fetch: (...a) => globalThis.fetch(...a) };
-const UA = 'AllMyMoney (desktop app; +https://github.com/patjaeg/all-my-money)';
+// The app's name and version only: no owner, link or other detail that would tie a request to a person.
+let UA = 'AllMyMoney';
+function setUserAgent(version) { UA = /^\d+\.\d+\.\d+$/.test(String(version)) ? 'AllMyMoney/' + version : 'AllMyMoney'; }
 
 /* ---------- allowlist ----------
    Every request the app makes goes through req(), and req() refuses anything not listed here: https only, fixed
@@ -88,8 +90,7 @@ async function req(url, opts = {}) {
   const why = check(url, method, json);
   if (why) { const e = new Error('Blocked a request the app does not make (' + why + ')'); e.blocked = true; throw e; }
   if (body !== undefined && json === undefined && form === undefined) throw Object.assign(new Error('Blocked a raw request body'), { blocked: true });
-  // An honest, non-browser User-Agent. Electron's default reads as a Chrome browser, and sites behind Cloudflare
-  // (CoinGecko, the Blockscout explorers) answer a browser that can't run their check page with a block.
+  // A plain, non-browser User-Agent instead of Electron's Chrome-like one.
   const h = { Accept: 'application/json', 'User-Agent': UA, ...headers };
   let b = body;
   if (json !== undefined) { b = JSON.stringify(json); h['Content-Type'] = 'application/json'; }
@@ -133,4 +134,4 @@ function reason(e) {
   return 'unexpected answer';
 }
 
-module.exports = { req, http, HttpError, check, allowSolanaRpc, reason };
+module.exports = { req, http, HttpError, check, allowSolanaRpc, reason, setUserAgent };

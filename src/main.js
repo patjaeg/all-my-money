@@ -606,7 +606,14 @@ app.whenReady().then(() => {
   });
   denyPermissions(session.defaultSession);
   if (SMOKE) return smokeTest();
-  netx.http.fetch = electronFetch;
+  netx.setUserAgent(app.getVersion());
+  // Node's own fetch first: CoinGecko answered PowerShell but not the app's Chromium requests on Pat's PC.
+  // If Node can't connect at all (for example, a network that only works through Windows' proxy settings),
+  // the same request goes through Electron's network stack. A timeout or an answer of any kind is final.
+  netx.http.fetch = async (u, o) => {
+    try { return await globalThis.fetch(u, o); }
+    catch (e) { if (e && e.name === 'AbortError') throw e; return electronFetch(u, o); }
+  };
   store = createStore(DEMO ? path.join(app.getPath('temp'), 'amm-demo') : app.getPath('userData'), crypt());
   data = DEMO ? demo.data() : store.load();
   if (!DEMO) removeOldSignInData();

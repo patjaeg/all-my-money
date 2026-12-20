@@ -694,7 +694,14 @@ test('requests carry a plain app User-Agent, and a failed network says why', asy
   on((u, b) => b && b.type === 'spotMetaAndAssetCtxs', [{ tokens: [{ name: 'USDC', index: 0 }], universe: [] }, []]);
   on((u) => u.includes('hyperliquid.xyz/info'), null);
   const r = await crypto.readWallet({ chain: 'evm', addr: A });
-  assert.ok(calls.length && calls.every((c) => /^AllMyMoney /.test(c.headers['User-Agent'])), 'every request names the app, not a browser');
+  assert.ok(calls.length && calls.every((c) => c.headers['User-Agent'] === 'AllMyMoney'), 'every request names the app, not a browser');
+  const { setUserAgent } = require('../src/net');
+  setUserAgent('1.1.1');
+  reset(); on((u) => u.includes('mempool.space'), { chain_stats: { funded_txo_sum: 0, spent_txo_sum: 0 }, mempool_stats: { funded_txo_sum: 0, spent_txo_sum: 0 } });
+  await crypto.bitcoin('bc1qtestaddressqqqqqqqqqqqqqqqqqqqqqqqqqq');
+  assert.strictEqual(calls[0].headers['User-Agent'], 'AllMyMoney/1.1.1');
+  assert.ok(!/patjaeg|github|http|@|\(/i.test(calls[0].headers['User-Agent']), 'no owner, link or contact in the User-Agent');
+  setUserAgent('not a version'); setUserAgent(undefined);
   assert.strictEqual(r.why.Ethereum, 'explorer HTTP 403, node HTTP 403');
   assert.strictEqual(r.why.Unichain, 'HTTP 403');
   assert.ok(!JSON.stringify(r.why).includes(A.slice(2, 12)), 'no address in the reasons');
