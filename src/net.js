@@ -15,6 +15,7 @@ class HttpError extends Error {
 }
 
 const http = { fetch: (...a) => globalThis.fetch(...a) };
+const UA = 'AllMyMoney (desktop app; +https://github.com/patjaeg/all-my-money)';
 
 /* ---------- allowlist ----------
    Every request the app makes goes through req(), and req() refuses anything not listed here: https only, fixed
@@ -87,7 +88,9 @@ async function req(url, opts = {}) {
   const why = check(url, method, json);
   if (why) { const e = new Error('Blocked a request the app does not make (' + why + ')'); e.blocked = true; throw e; }
   if (body !== undefined && json === undefined && form === undefined) throw Object.assign(new Error('Blocked a raw request body'), { blocked: true });
-  const h = { Accept: 'application/json', ...headers };
+  // An honest, non-browser User-Agent. Electron's default reads as a Chrome browser, and sites behind Cloudflare
+  // (CoinGecko, the Blockscout explorers) answer a browser that can't run their check page with a block.
+  const h = { Accept: 'application/json', 'User-Agent': UA, ...headers };
   let b = body;
   if (json !== undefined) { b = JSON.stringify(json); h['Content-Type'] = 'application/json'; }
   if (form !== undefined) { b = new URLSearchParams(form).toString(); h['Content-Type'] = 'application/x-www-form-urlencoded'; }
@@ -100,7 +103,7 @@ async function req(url, opts = {}) {
   try {
     for (let hop = 0; ; hop++) {
       try {
-        res = await http.fetch(cur, hop ? { method: 'GET', headers: { Accept: h.Accept }, redirect: 'manual', signal: ctl.signal } : { method, headers: h, body: b, redirect: 'manual', signal: ctl.signal });
+        res = await http.fetch(cur, hop ? { method: 'GET', headers: { Accept: h.Accept, 'User-Agent': UA }, redirect: 'manual', signal: ctl.signal } : { method, headers: h, body: b, redirect: 'manual', signal: ctl.signal });
       } catch (e) {
         const err = new Error(e.name === 'AbortError' ? 'The request timed out' : 'Could not reach ' + new URL(cur).host);
         err.network = true;
@@ -121,4 +124,13 @@ async function req(url, opts = {}) {
   try { return text ? JSON.parse(text) : null; } catch { return text; }
 }
 
-module.exports = { req, http, HttpError, check, allowSolanaRpc };
+// A short reason for a failed request, for the "Not read" line. Never includes the address or the request.
+function reason(e) {
+  if (!e) return 'unknown error';
+  if (e.blocked) return 'blocked by the app';
+  if (e.status) return 'HTTP ' + e.status;
+  if (e.network) return /timed out/.test(e.message) ? 'timed out' : 'no connection';
+  return 'unexpected answer';
+}
+
+module.exports = { req, http, HttpError, check, allowSolanaRpc, reason };

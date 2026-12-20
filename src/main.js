@@ -130,7 +130,7 @@ async function syncWallet(src) {
   // A part that couldn't be read keeps its last value, marked stale. If there is no last value and the wallet has
   // never been read in full, the total is incomplete, so no history is written until it is (see snapshot()).
   return {
-    warn: (r.warn || []).filter((w) => !/^Hyperliquid\u2019s own total/.test(w)).length ? 'Not read: ' + r.warn.filter((w) => !/^Hyperliquid\u2019s own total/.test(w)).join(', ') : '',
+    warn: (r.warn || []).filter((w) => !/^Hyperliquid\u2019s own total/.test(w)).length ? 'Not read: ' + r.warn.filter((w) => !/^Hyperliquid\u2019s own total/.test(w)).map((w) => (r.why && r.why[w] ? w + ' (' + r.why[w] + ')' : w)).join(', ') : '',
     status: {
       stale: carried.length ? { names: [...new Set(carried.map((h) => h.name || h.sym))].slice(0, 6), at: Math.min(...carried.map((h) => h.staleAt || Date.now())) } : null,
       partial: unknown,
@@ -202,7 +202,7 @@ async function syncPrices() {
     data.lastPrices = { px: px.px, ch: px.ch, liq: px.liq, at: px.at }; // used at the next start until CoinGecko answers
     save();
   } catch (e) {
-    px.err = e.status === 429 ? 'CoinGecko is limiting requests right now; prices will update shortly.' : "Couldn't reach CoinGecko for live prices.";
+    px.err = e.status === 429 ? 'CoinGecko is limiting requests right now; prices will update shortly.' : "Couldn't reach CoinGecko for live prices (" + netx.reason(e) + ').';
   }
   push();
 }

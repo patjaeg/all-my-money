@@ -1,6 +1,6 @@
 // Reads wallet balances from free public sources. No key is needed, except the optional free Alchemy key
 // that widens coverage of Ethereum layer-2 networks.
-const { req } = require('../net');
+const { req, reason } = require('../net');
 const { cgFor, detect } = require('../calc');
 const { EVM, DECIMALS, SYMBOL, evmId, solId, nativeId, hlId } = require('../tokens');
 
@@ -97,7 +97,7 @@ async function evmAlchemy(addr, key) {
 }
 
 async function evmBlockscout(addr) {
-  const out = [], warn = [], failed = [];
+  const out = [], warn = [], failed = [], why = {};
   await Promise.all(BLOCKSCOUT.map(async ([base, chain, nativeSym]) => {
     try {
       const [info, toks] = await Promise.all([
@@ -119,9 +119,9 @@ async function evmBlockscout(addr) {
         const contract = tk.address_hash || tk.address;
         out.push(row(tk.symbol, tk.name, qty, price, chain, { key: chain + ':' + contract, cg: evmId(chain, contract) }));
       }
-    } catch { warn.push(chain); failed.push(chain + ':'); } // keep this network's last values
+    } catch (e) { warn.push(chain); failed.push(chain + ':'); why[chain] = reason(e); } // keep this network's last values
   }));
-  return { holdings: out, warn, failed };
+  return { holdings: out, warn, failed, why };
 }
 
 // Reads one network's own coin and listed tokens from its public RPC node. Throws if the node can't be read.
@@ -156,15 +156,15 @@ async function evmRpcChain(addr, url, chain, nativeSym) {
 // network whose explorer failed or that has no explorer here.
 async function evmNoKey(addr) {
   const b = await evmBlockscout(addr);
-  const out = [...b.holdings], warn = [], failed = [];
+  const out = [...b.holdings], warn = [], failed = [], why = {};
   const explored = new Set(BLOCKSCOUT.map((x) => x[1]));
   await Promise.all(RPC.map(async ([url, chain, nativeSym]) => {
     if (explored.has(chain) && !b.failed.includes(chain + ':')) return;
-    try { out.push(...(await evmRpcChain(addr, url, chain, nativeSym))); } catch { warn.push(chain); failed.push(chain + ':'); }
+    try { out.push(...(await evmRpcChain(addr, url, chain, nativeSym))); } catch (e) { warn.push(chain); failed.push(chain + ':'); why[chain] = (b.why[chain] ? 'explorer ' + b.why[chain] + ', node ' : '') + reason(e); }
   }));
   // A network with an explorer but no RPC node here keeps the explorer's result.
-  for (const f of b.failed) if (!RPC.some((x) => x[1] + ':' === f)) { failed.push(f); warn.push(f.slice(0, -1)); }
-  return { holdings: out, warn, failed };
+  for (const f of b.failed) if (!RPC.some((x) => x[1] + ':' === f)) { failed.push(f); warn.push(f.slice(0, -1)); why[f.slice(0, -1)] = b.why[f.slice(0, -1)]; }
+  return { holdings: out, warn, failed, why };
 }
 
 async function hyperEvmNative(addr) {
@@ -408,15 +408,15 @@ async function readWallet(src, opts = {}) {
           const all = opts.alchemyKey ? ALCHEMY_NETWORKS.map((n) => n[0] + ':') : [...new Set([...BLOCKSCOUT.map((b) => b[1]), ...RPC.map((b) => b[1])])].map((c) => c + ':');
           return { holdings: [], warn: ['Ethereum networks'], failed: all };
         }),
-        hyperliquid(addr).then((h) => ({ holdings: [...h], warn: h.warn || [], failed: h.failed || [] })).catch(() => ({ holdings: [], warn: ['Hyperliquid'], failed: ['hl:'] })),
-        opts.alchemyKey ? Promise.resolve({ holdings: [], warn: [] }) : hyperEvmNative(addr).then((h) => ({ holdings: h, warn: [] })).catch(() => ({ holdings: [], warn: ['HyperEVM'], failed: ['hyperevm:'] }))
+        hyperliquid(addr).then((h) => ({ holdings: [...h], warn: h.warn || [], failed: h.failed || [] })).catch((e) => ({ holdings: [], warn: ['Hyperliquid'], failed: ['hl:'], why: { Hyperliquid: reason(e) } })),
+        opts.alchemyKey ? Promise.resolve({ holdings: [], warn: [] }) : hyperEvmNative(addr).then((h) => ({ holdings: h, warn: [] })).catch((e) => ({ holdings: [], warn: ['HyperEVM'], failed: ['hyperevm:'], why: { HyperEVM: reason(e) } }))
       ];
       const parts = await Promise.all(tasks);
-      const holdings = [], failed = [];
-      for (const p of parts) { holdings.push(...p.holdings); warn.push(...p.warn); failed.push(...(p.failed || [])); }
+      const holdings = [], failed = [], why = {};
+      for (const p of parts) { holdings.push(...p.holdings); warn.push(...p.warn); failed.push(...(p.failed || [])); Object.assign(why, p.why || {}); }
       // Only when every part failed is it an error; a part that failed keeps its last values (failed).
       if (holdings.length === 0 && parts.every((p) => (p.failed || []).length > 0)) throw new Error("Couldn't reach the wallet sources: " + warn.join(', '));
-      return { holdings, warn, failed, incomplete: failed.length > 0 };
+      return { holdings, warn, failed, why, incomplete: failed.length > 0 };
     }
     case 'solana': return solana(addr, opts.solanaRpc);
     case 'bitcoin': return { holdings: await bitcoin(addr), warn: [] };

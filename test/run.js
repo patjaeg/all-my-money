@@ -684,6 +684,22 @@ test('the RPC nodes allow only coin and listed-token balances', () => {
   assert.ok(check('https://evil-rpc.publicnode.com', 'POST', [{ jsonrpc: '2.0', id: 0, method: 'eth_getBalance', params: [A, 'latest'] }]), 'another node');
 });
 
+test('requests carry a plain app User-Agent, and a failed network says why', async () => {
+  reset();
+  const A = '0x' + '5'.repeat(40);
+  on((u) => u.includes('blockscout') || u.includes('optimism.io'), { __status: 403, body: {} });
+  on((u) => u.includes('publicnode.com'), { __status: 403, body: {} });
+  on((u) => u.includes('rpc.hyperliquid.xyz'), { jsonrpc: '2.0', id: 1, result: '0x0' });
+  on((u, b) => b && b.type === 'spotClearinghouseState', { balances: [{ coin: 'USDC', token: 0, total: '5' }] });
+  on((u, b) => b && b.type === 'spotMetaAndAssetCtxs', [{ tokens: [{ name: 'USDC', index: 0 }], universe: [] }, []]);
+  on((u) => u.includes('hyperliquid.xyz/info'), null);
+  const r = await crypto.readWallet({ chain: 'evm', addr: A });
+  assert.ok(calls.length && calls.every((c) => /^AllMyMoney /.test(c.headers['User-Agent'])), 'every request names the app, not a browser');
+  assert.strictEqual(r.why.Ethereum, 'explorer HTTP 403, node HTTP 403');
+  assert.strictEqual(r.why.Unichain, 'HTTP 403');
+  assert.ok(!JSON.stringify(r.why).includes(A.slice(2, 12)), 'no address in the reasons');
+});
+
 test('update-keys.json holds only Ed25519 public keys', () => {
   const nodeCrypto = require('crypto');
   const { keys } = require('../src/update-keys.json');

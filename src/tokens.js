@@ -56,10 +56,10 @@ const SYMBOL = { 'usd-coin': 'USDC', tether: 'USDT', dai: 'DAI', ethereum: 'WETH
 // Hyperliquid spot tokens that count, each pinned by name plus Hyperliquid's token index or its 128-bit token ID.
 // Anyone can deploy a Hyperliquid token called "LINK"; it would have another index and ID, so it counts $0.
 // USDC and HYPE: Hyperliquid's own tokens, indexes 0 and 150. Unit's bridged coins: token IDs from Unit's own
-// token-metadata page (docs.hyperunit.xyz).
+// token-metadata page (docs.hyperunit.xyz). All checked against Hyperliquid's live spotMeta on Dec 20, 2026.
 const HL = [
-  { name: 'USDC', index: 0, cg: 'usd-coin' },
-  { name: 'HYPE', index: 150, cg: 'hyperliquid' },
+  { name: 'USDC', index: 0, tokenId: '0x6d1e7cde53ba9467b783cb7c530ce054', cg: 'usd-coin' },
+  { name: 'HYPE', index: 150, tokenId: '0x0d01dc56dcaaca66ad901c959b4011ec', cg: 'hyperliquid' },
   { name: 'UBTC', tokenId: '0x8f254b963e8468305d409b33aa137c67', cg: 'bitcoin' },
   { name: 'UETH', tokenId: '0xe1edd30daaf5caac3fe63569e24748da', cg: 'ethereum' },
   { name: 'USOL', tokenId: '0x49b67c39f5566535de22b29b0e51e685', cg: 'solana' },
