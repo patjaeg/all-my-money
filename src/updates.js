@@ -33,7 +33,7 @@ function start(opts) {
   if (typeof updater.verifySignature !== 'function') throw new Error('electron-updater changed: no verifySignature');
   updater.verifySignature = (file) => checkSigned(file).catch(() => 'the signature could not be checked');
   updater.on('checking-for-update', () => set({ state: 'checking' }));
-  updater.on('update-not-available', () => set({ state: 'current', version: null }));
+  updater.on('update-not-available', () => set({ state: 'current', version: null, at: Date.now() }));
   updater.on('update-available', (i) => { pending = i; set({ state: 'downloading', version: i.version }); });
   updater.on('update-downloaded', (i) => {
     set({ state: 'ready', version: i.version });

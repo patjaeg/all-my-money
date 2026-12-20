@@ -14,8 +14,12 @@ module.exports = function shot(win, dir) {
       if (js) await win.webContents.executeJavaScript(js).catch((e) => errs.push('step ' + name + ': ' + e.message));
       await new Promise((r) => setTimeout(r, 900));
       const h = await win.webContents.executeJavaScript('document.documentElement.scrollHeight');
-      win.setContentSize(1280, Math.min(Math.max(h, 600), 4000));
+      const want = [1280, process.env.AMM_SHOT_H ? Number(process.env.AMM_SHOT_H) : Math.min(Math.max(h, 600), 4000)];
+      const cur = win.getContentSize();
+      if (cur[0] !== want[0] || cur[1] !== want[1]) win.setContentSize(want[0], want[1]); // a resize closes open menus
       await new Promise((r) => setTimeout(r, 500));
+      win.webContents.sendInputEvent({ type: 'mouseMove', x: 1, y: 1 }); // no hover in the picture
+      await new Promise((r) => setTimeout(r, 150));
       console.log('shot: capturing', name);
       const img = await win.webContents.capturePage();
       console.log('shot: captured', name);
