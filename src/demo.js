@@ -16,9 +16,10 @@ function data() {
     version: 1,
     prefs: { hidden: [], openAtLogin: true },
     // Made-up risk numbers, so the Risk view can be checked before Schwab's Market Data is connected.
-    risk: { at: now, windows: Object.fromEntries([['90d', 1.18, 0.34], ['1y', 1.11, 0.37], ['3y', 1.04, 0.31]].map(([w, beta, cs]) => [w, {
-      points: w === '90d' ? 62 : w === '1y' ? 52 : 156, beta,
-      classes: [{ key: 'stocks', label: 'Stocks and funds', share: 0.63, beta: 1.01, corr: 0.98 }, { key: 'crypto', label: 'Crypto', share: 0.2, beta: beta > 1.1 ? 2.4 : 2.1, corr: cs }, { key: 'cash', label: 'Cash', share: 0.17, beta: 0, corr: 0 }, { key: 'bonds', label: 'Bonds', share: 0, beta: null }],
+    // Each window's portfolio beta is the share-weighted sum of its class betas (0.63 x stocks + 0.2 x crypto).
+    risk: { at: now, windows: Object.fromEntries([['90d', 1.03, 2.65, 0.34], ['1y', 1.01, 2.4, 0.37], ['3y', 0.99, 2.08, 0.31]].map(([w, bs, bc, cs]) => [w, {
+      points: w === '90d' ? 62 : w === '1y' ? 52 : 156, beta: Math.round((0.63 * bs + 0.2 * bc) * 100) / 100,
+      classes: [{ key: 'stocks', label: 'Stocks and funds', share: 0.63, beta: bs, corr: 0.98 }, { key: 'crypto', label: 'Crypto', share: 0.2, beta: bc, corr: cs }, { key: 'cash', label: 'Cash', share: 0.17, beta: 0, corr: 0 }, { key: 'bonds', label: 'Bonds', share: 0, beta: null }],
       corr: { labels: ['S&P 500', 'Stocks and funds', 'Crypto', 'Cash'], m: [[1, 0.97, cs + 0.01, 0.02], [0.97, 1, cs, 0.01], [cs + 0.01, cs, 1, -0.03], [0.02, 0.01, -0.03, 1]] } }])) },
     settings: {},
     backfill,

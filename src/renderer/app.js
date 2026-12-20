@@ -179,6 +179,17 @@ function render() {
   if (view === 'holdings') renderHoldings(T);
   if (view === 'risk') renderRisk();
   if (setTab) renderSettings();
+  keepMenu();
+}
+
+// A redraw can replace the button an open ⋯ menu belongs to. The menu stays open and follows the new button, so a
+// sync or the minute's refresh never closes it (only a click elsewhere, Esc, scrolling or resizing does).
+function keepMenu() {
+  if ($('#menu').hidden || !menuFor || document.contains(menuFor)) return;
+  const d = menuFor.dataset;
+  const sel = d.hmenu ? `[data-hmenu="${CSS.escape(d.hmenu)}"]` : `[data-menu="${CSS.escape(d.menu || '')}"]` + (d.acc ? `[data-acc="${CSS.escape(d.acc)}"]` : ':not([data-acc])');
+  const nb = document.querySelector(sel);
+  if (nb) menuFor = nb; else closeMenu();
 }
 
 /* ---------- risk ---------- */
@@ -386,7 +397,7 @@ function allHoldings(T) {
       else if (h.kind === 'crypto' && Calc.counts(h, v)) {
         const sym = String(h.sym || '?').toUpperCase(), isDefi = !!(h.usdRow || h.qty == null);
         if (isDefi) defi.add(sym);
-        (kids['c:' + sym] ||= []).push({ label: h.name || h.sym, where: isDefi ? (h.chain || 'DeFi') + ' \u00b7 ' + s.name : s.name + (h.chain ? ' \u00b7 ' + h.chain : ''), qty: h.qty, usd: Calc.holdingUsd(h, px, v) });
+        (kids['c:' + sym] ||= []).push({ label: h.name || h.sym, where: s.name + ' \u00b7 ' + (h.chain || (isDefi ? 'DeFi' : '')), qty: h.qty, usd: Calc.holdingUsd(h, px, v) });
       }
     }
   }
