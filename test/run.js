@@ -738,7 +738,12 @@ test('the Pendle host allows only the positions list for an address', () => {
 test('the app clears the certificate-check override and never resends Schwab\u2019s sign-in code', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
   assert.ok(main.indexOf('delete process.env.NODE_TLS_REJECT_UNAUTHORIZED') > -1 && main.indexOf('delete process.env.NODE_TLS_REJECT_UNAUTHORIZED') < main.indexOf("require('./net')"), 'cleared before any request code loads');
-  assert.ok(/api\\\.schwabapi\\\.com\\\/v1\\\/oauth\\\/token\$\/\.test\(String\(u\)\)\) throw e;/.test(main), 'the token call is not retried');
+  const once = main.match(/const ONCE = (\/.*\/);/);
+  assert.ok(once, 'one-time calls are listed');
+  const re = eval(once[1]);
+  for (const u of ['https://api.schwabapi.com/v1/oauth/token', 'https://production.plaid.com/item/public_token/exchange', 'https://production.plaid.com/item/remove']) assert.ok(re.test(u), u + ' is never resent');
+  assert.ok(!re.test('https://api.coingecko.com/api/v3/simple/price'));
+  assert.ok(main.includes('if (ONCE.test(String(u))) return globalThis.fetch(u, o);'), 'one-time calls skip the fallback');
 });
 
 test('update-keys.json holds only Ed25519 public keys', () => {

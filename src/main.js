@@ -59,6 +59,30 @@ function electronFetch(u, o = {}) {
   });
 }
 
+// API requests: Node's own fetch first (CoinGecko answered PowerShell but not the app's Chromium requests on
+// Pat's PC). If Node can't connect, or no answer starts within NODE_FIRST_MS (a network that only works through
+// Windows' proxy settings can hang instead of failing), the same request goes through Electron's network stack.
+// One-time calls are never sent twice: Schwab's sign-in code exchange and Plaid's token exchange and removal.
+const NODE_FIRST_MS = 8000;
+const ONCE = /^https:\/\/(api\.schwabapi\.com\/v1\/oauth\/token|(production|sandbox)\.plaid\.com\/item\/(public_token\/exchange|remove))$/;
+async function fetchWithFallback(u, o = {}) {
+  if (ONCE.test(String(u))) return globalThis.fetch(u, o);
+  const ctl = new AbortController();
+  const outer = o.signal;
+  const stop = () => ctl.abort();
+  if (outer) { if (outer.aborted) ctl.abort(); else outer.addEventListener('abort', stop, { once: true }); }
+  const slow = setTimeout(() => ctl.abort(), NODE_FIRST_MS);
+  try {
+    return await globalThis.fetch(u, { ...o, signal: ctl.signal });
+  } catch (e) {
+    if (outer && outer.aborted) throw e; // the caller's own timeout: final
+    return electronFetch(u, o);
+  } finally {
+    clearTimeout(slow);
+    if (outer) outer.removeEventListener('abort', stop);
+  }
+}
+
 /* ---------- storage ---------- */
 function crypt() {
   return {
@@ -612,15 +636,7 @@ app.whenReady().then(() => {
   // Node's own fetch first: CoinGecko answered PowerShell but not the app's Chromium requests on Pat's PC.
   // If Node can't connect at all (for example, a network that only works through Windows' proxy settings),
   // the same request goes through Electron's network stack. A timeout or an answer of any kind is final.
-  netx.http.fetch = async (u, o) => {
-    try { return await globalThis.fetch(u, o); }
-    catch (e) {
-      if (e && e.name === 'AbortError') throw e;
-      // A sign-in code can be exchanged only once, so Schwab's token call is never sent a second time.
-      if (/^https:\/\/api\.schwabapi\.com\/v1\/oauth\/token$/.test(String(u))) throw e;
-      return electronFetch(u, o);
-    }
-  };
+  netx.http.fetch = fetchWithFallback;
   store = createStore(DEMO ? path.join(app.getPath('temp'), 'amm-demo') : app.getPath('userData'), crypt());
   data = DEMO ? demo.data() : store.load();
   if (!DEMO) removeOldSignInData();
