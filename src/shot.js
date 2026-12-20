@@ -16,6 +16,8 @@ module.exports = function shot(win, dir) {
       const h = await win.webContents.executeJavaScript('document.documentElement.scrollHeight');
       win.setContentSize(1280, process.env.AMM_SHOT_H ? Number(process.env.AMM_SHOT_H) : Math.min(Math.max(h, 600), 4000));
       await new Promise((r) => setTimeout(r, 500));
+      win.webContents.sendInputEvent({ type: 'mouseMove', x: 1, y: 1 }); // no hover in the picture
+      await new Promise((r) => setTimeout(r, 150));
       console.log('shot: capturing', name);
       const img = await win.webContents.capturePage();
       console.log('shot: captured', name);

@@ -501,27 +501,38 @@ async function lighter(addr) {
 }
 
 /* ---------- Polymarket ---------- */
-// Polymarket keeps a person's positions in a proxy wallet on Polygon, not in the address they sign with. Its
-// public profile lookup gives that proxy for the address; if the address has no profile, the address itself is
-// asked. Then its public data API lists the open positions and the resolved ones not yet cashed in, each with
+// Polymarket keeps a person's positions and cash in a proxy wallet on Polygon, not in the address they sign with.
+// Its public profile lookup gives that proxy for the address. A proxy never changes, so once found it is kept with
+// the wallet (known) and the lookup isn't needed again: a broken lookup can't make the positions read as none. If
+// the address has no profile, the address itself is asked and nothing is kept. Then its public data API lists the open positions and the resolved ones not yet cashed in, each with
 // Polymarket's own value in US dollars. A row counts only if its price is between 0 and 1 and the value matches
 // shares times price, so an answer that doesn't add up fails the read and the last values are kept.
 const POLY_PROFILE = 'https://gamma-api.polymarket.com/public-profile';
 const POLY_POSITIONS = 'https://data-api.polymarket.com/v2/positions';
-async function polymarketProxy(addr) {
+async function polymarketProxy(addr, known) {
+  if (/^0x[0-9a-f]{40}$/.test(String(known || ''))) return { proxy: known, found: true };
   let p;
   try { p = await req(`${POLY_PROFILE}?address=${addr.toLowerCase()}`); } catch (e) {
-    if (e.status === 404) return addr.toLowerCase();
+    if (e.status === 404) return { proxy: addr.toLowerCase(), found: false };
     throw e;
   }
   const w = String((p && (p.proxyWallet || p.proxy_wallet)) || '').toLowerCase();
-  if (!w) return addr.toLowerCase();
+  if (!w) return { proxy: addr.toLowerCase(), found: false };
   if (!/^0x[0-9a-f]{40}$/.test(w)) throw new Error('Polymarket sent a wallet address it couldn\u2019t read');
-  return w;
+  return { proxy: w, found: true };
 }
-async function polymarket(addr) {
-  const user = await polymarketProxy(addr);
+async function polymarket(addr, known) {
+  const { proxy: user, found } = await polymarketProxy(addr, known);
   const out = [];
+  // Cash waiting in the proxy wallet (USDC and USDC.e on Polygon), read from the public Polygon node. Only when the
+  // proxy is a different address, since the wallet's own Polygon balance is read with the rest of the wallet.
+  if (found && user !== String(addr).toLowerCase()) {
+    const pol = RPC.find((x) => x[1] === 'Polygon');
+    for (const h of await evmRpcChain(user, pol[0], 'Polygon', 'POL')) {
+      if (h.cg !== 'usd-coin') continue;
+      out.push({ ...h, name: 'Polymarket cash (' + h.sym + ')', chain: 'Polymarket', key: 'poly:cash:' + String(h.key).split(':').pop() });
+    }
+  }
   for (const status of ['OPEN', 'REDEEMABLE']) {
     let cursor = '';
     for (let page = 0; ; page++) {
@@ -545,6 +556,7 @@ async function polymarket(addr) {
       if (!cursor || !list.length) break;
     }
   }
+  if (found) out.proxy = user;
   return out;
 }
 
@@ -566,15 +578,16 @@ async function readWallet(src, opts = {}) {
         hyperliquid(addr).then((h) => ({ holdings: [...h], warn: h.warn || [], failed: h.failed || [] })).catch((e) => ({ holdings: [], warn: ['Hyperliquid'], failed: ['hl:'], why: { Hyperliquid: reason(e) } })),
         pendle(addr).then((h) => ({ holdings: h, warn: [] })).catch((e) => ({ holdings: [], warn: ['Pendle'], failed: ['pendle:'], why: { Pendle: reason(e) } })),
         lighter(addr).then((h) => ({ holdings: h, warn: [] })).catch((e) => ({ holdings: [], warn: ['Lighter'], failed: ['lighter:'], why: { Lighter: reason(e) } })),
-        polymarket(addr).then((h) => ({ holdings: h, warn: [] })).catch((e) => ({ holdings: [], warn: ['Polymarket'], failed: ['poly:'], why: { Polymarket: reason(e) } })),
+        polymarket(addr, src.polyProxy).then((h) => ({ holdings: [...h], warn: [], polyProxy: h.proxy })).catch((e) => ({ holdings: [], warn: ['Polymarket'], failed: ['poly:'], why: { Polymarket: reason(e) } })),
         opts.alchemyKey ? Promise.resolve({ holdings: [], warn: [] }) : hyperEvmNative(addr).then((h) => ({ holdings: h, warn: [] })).catch((e) => ({ holdings: [], warn: ['HyperEVM'], failed: ['hyperevm:'], why: { HyperEVM: reason(e) } }))
       ];
       const parts = await Promise.all(tasks);
       const holdings = [], failed = [], why = {};
-      for (const p of parts) { holdings.push(...p.holdings); warn.push(...p.warn); failed.push(...(p.failed || [])); Object.assign(why, p.why || {}); }
+      let polyProxy;
+      for (const p of parts) { holdings.push(...p.holdings); warn.push(...p.warn); failed.push(...(p.failed || [])); Object.assign(why, p.why || {}); if (p.polyProxy) polyProxy = p.polyProxy; }
       // Only when every part failed is it an error; a part that failed keeps its last values (failed).
       if (holdings.length === 0 && parts.every((p) => (p.failed || []).length > 0)) throw new Error("Couldn't reach the wallet sources: " + warn.join(', '));
-      return { holdings, warn, failed, why, incomplete: failed.length > 0 };
+      return { holdings, warn, failed, why, incomplete: failed.length > 0, ...(polyProxy ? { polyProxy } : {}) };
     }
     case 'solana': return solana(addr, opts.solanaRpc);
     case 'bitcoin': return { holdings: await bitcoin(addr), warn: [] };

@@ -80,17 +80,40 @@ const ICON = {
 const CHEV = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
 // Open expanders, by a stable id. Kept here, never read back from the page, so a refresh can't close one.
 const open = new Set();
-let setTab = null, keyEdit = null;
+let setTab = null, keyEdit = null, riskWin = '1y';
 const CAT_COLOR = { invest: 'var(--s1)', retire: 'var(--s2)', cash: 'var(--s3)', crypto: 'var(--s4)' };
 const COIN_COLOR = { HYPE: '#0f9d8a', ETH: '#627eea', SOL: '#9945ff', USDC: '#2775ca', USDT: '#26a17b', BTC: '#f7931a', UBTC: '#f7931a', ZEC: '#c99a16', UZEC: '#c99a16', JUP: '#1f9e75', LIGHTER: '#111827', 'LIGHTER-POOL': '#111827', POLYMARKET: '#2e5cff' };
 const coinColor = (sym) => COIN_COLOR[sym] || (/^PENDLE/.test(sym) ? '#1b8ad4' : /^HL/.test(sym) ? '#0f9d8a' : '#6b7280');
 const badge = (sym) => esc(String(sym).replace(/^PENDLE-/, 'P·').replace(/^LIGHTER-POOL$/, 'LLP').replace(/^LIGHTER$/, 'LT').replace(/^POLYMARKET$/, 'PM').slice(0, 4));
 const SRC_MONO = (s) => s.kind === 'schwab' ? ['CS', '#00a0df'] : s.kind === 'plaid' ? [s.plaidKind === 'invest' ? 'BR' : 'BK', '#3f6b4f'] : s.kind === 'manual' ? ['+', '#8a93a1']
   : { evm: ['◆', '#6a4ce2'], solana: ['◎', '#9945ff'], bitcoin: ['₿', '#f7931a'], zcash: ['Z', '#c99a16'], 'zcash-shielded': ['Z', '#c99a16'] }[s.chain] || ['◆', '#6a4ce2'];
+// $1 and up: two decimals. Below $1: up to four significant digits, no trailing zeros.
+const priceStr = (p) => p >= 1 || p === 0 ? usd(p, 2) : '$' + Number(p.toPrecision(4)).toLocaleString('en-US', { maximumFractionDigits: 10 });
+// DeFi positions are valued by the venue itself. Readable names in place of internal codes.
+const DEFI_NAME = { 'HL-PERPS': 'Hyperliquid perps', 'HL-VAULTS': 'Hyperliquid vaults', LIGHTER: 'Lighter', 'LIGHTER-POOL': 'Lighter pool', POLYMARKET: 'Polymarket', 'PENDLE-PT': 'Pendle PT', 'PENDLE-YT': 'Pendle YT', 'PENDLE-LP': 'Pendle LP' };
+const COIN_NAME = { HYPE: 'Hyperliquid', ETH: 'Ether', USDC: 'USD Coin', USDT: 'Tether', SOL: 'Solana', BTC: 'Bitcoin', ZEC: 'Zcash', UBTC: 'Bitcoin on Hyperliquid', UETH: 'Ether on Hyperliquid', USOL: 'Solana on Hyperliquid', UZEC: 'Zcash on Hyperliquid' };
 const timeStr = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const nwHtml = (n) => { const [a, b] = Math.abs(n).toFixed(2).split('.'); return (n < 0 ? '−' : '') + '$' + Number(a).toLocaleString('en-US') + '<span class="cents">.' + b + '</span>'; };
 const niceStep = (raw) => { if (!(raw > 0)) return 1; const p = Math.pow(10, Math.floor(Math.log10(raw))), n = raw / p; return (n < 1.5 ? 1 : n < 3 ? 2 : n < 7 ? 5 : 10) * p; };
 const shortK = (n) => Math.abs(n) >= 1e6 ? '$' + (n / 1e6).toFixed(2) + 'M' : Math.abs(n) >= 1e5 ? '$' + Math.round(n / 1e3) + 'k' : Math.abs(n) >= 1e3 ? '$' + (n / 1e3).toFixed(1) + 'k' : '$' + Math.round(n);
+
+/* ---------- plain words for a failed read ---------- */
+// The main process writes "Not read: Lighter (HTTP 403), Polymarket (timed out)". People see plain words; the
+// technical line stays behind Details and in a tooltip.
+function parseWarn(w) {
+  const t = String(w || '').replace(/^Not read:\s*/, ''), out = [];
+  let depth = 0, cur = '';
+  for (const c of t) { if (c === '(') depth++; if (c === ')') depth--; if (c === ',' && depth === 0) { out.push(cur.trim()); cur = ''; } else cur += c; }
+  if (cur.trim()) out.push(cur.trim());
+  return out.map((x) => { const m = x.match(/^(.*?)\s*\((.*)\)$/); return m ? { name: m[1], why: m[2] } : { name: x, why: '' }; });
+}
+const whyWords = (why) => /HTTP 429/.test(why) ? 'asked the app to slow down' : /HTTP 5\d\d/.test(why) ? 'had a problem on its side' : /HTTP 4\d\d/.test(why) ? 'turned the request away' : /timed out/.test(why) ? 'took too long to answer' : /no connection/.test(why) ? 'couldn\u2019t be reached' : /blocked/.test(why) ? 'was stopped by the app\u2019s safety list' : /unexpected/.test(why) ? 'sent an answer the app couldn\u2019t read' : 'didn\u2019t answer';
+function plainWarn(w) {
+  const P = parseWarn(w);
+  if (!P.length) return '';
+  if (P.length === 1) return `${P[0].name} ${whyWords(P[0].why)}, so that part is missing.`;
+  return P.map((p) => p.name).join(', ').replace(/, ([^,]*)$/, ' and $1') + ' couldn\u2019t be read, so those parts are missing.';
+}
 
 /* ---------- what needs attention ---------- */
 // One list, used by the banners, the Accounts badge and the sidebar.
@@ -102,7 +125,8 @@ function attention() {
       if (st.needsLogin) out.push({ id: s.id, tone: 'crit', title: 'Schwab needs you to sign in again.', text: 'Schwab balances are from ' + ago(s.syncedAt) + ' and won\u2019t update until you do.', btn: `<button class="btn pri" data-act="schwab-signin">Sign in to Schwab</button>` });
       else if (s.signInDue && s.signInDue - Date.now() < 36 * 3600e3) out.push({ id: s.id, tone: 'warn', title: 'Your Schwab sign-in ends ' + dateStr(s.signInDue) + '.', text: 'Sign in again to keep it syncing.', btn: `<button class="btn" data-act="schwab-signin">Sign in to Schwab</button>` });
     } else if (s.kind === 'wallet') {
-      if (st.partial) out.push({ id: s.id, tone: 'warn', title: 'Part of ' + esc(s.name) + ' couldn\u2019t be read.', text: esc(st.warn || 'Some of it is missing') + '. Net worth may be low until it reads in full, so history waits.', btn: `<button class="btn" data-sync="${esc(s.id)}">Try again</button>` });
+      if (st.partial) out.push({ id: s.id, tone: 'warn', title: 'Part of ' + esc(s.name) + ' couldn\u2019t be read.', text: esc(plainWarn(st.warn) || 'Some of it is missing.') + ' Net worth may be low until it reads in full.', btn: `<button class="btn" data-sync="${esc(s.id)}">Try again</button>${st.warn ? `<button class="btn ghost" data-xp="det:${esc(s.id)}" aria-expanded="${open.has('det:' + s.id)}">Details</button>` : ''}`,
+        details: st.warn ? esc(st.warn) + (st.at ? ' \u00b7 last tried ' + esc(timeStr(st.at)) : '') + '. History isn\u2019t saved until every part reads, so the chart has no dip from a missing part.' : '' });
       else if (st.stale) out.push({ id: s.id, tone: 'warn', title: esc(s.name) + ': ' + esc(st.stale.names.join(', ')) + ' not updated.', text: 'Showing the value from ' + esc(ago(st.stale.at)) + '.', btn: `<button class="btn" data-sync="${esc(s.id)}">Try again</button>` });
       if (st.mismatch) out.push({ id: s.id, tone: 'warn', title: esc(s.name) + ': ' + esc(st.mismatch) + ' from what the app lists.', text: 'Check the Hyperliquid rows in Holdings.', btn: '' });
     } else if (s.kind === 'plaid' && st.needsLogin) out.push({ id: s.id, tone: 'crit', title: esc(s.name) + ' needs you to reconnect.', text: 'Its balances won\u2019t update until you do.', btn: `<button class="btn pri" data-act="plaid-reconnect" data-id="${esc(s.id)}">Reconnect</button>` });
@@ -114,7 +138,7 @@ function alerts() {
   const A = attention(), list = [];
   if (S.demo) list.push({ tone: 'info', title: 'Demo mode.', text: 'These accounts are made up.', btn: '' });
   list.push(...A);
-  put($('#alerts'), list.map((a) => `<div class="banner ${a.tone}">${ICON[a.tone]}<span class="txt"><b>${a.title}</b> ${a.text}</span>${a.btn ? `<span class="bacts">${a.btn}</span>` : ''}</div>`).join(''));
+  put($('#alerts'), list.map((a) => `<div class="banner ${a.tone}">${ICON[a.tone]}<span class="txt"><b>${a.title}</b> ${a.text}${a.details && open.has('det:' + a.id) ? `<span class="details">${a.details}</span>` : ''}</span>${a.btn ? `<span class="bacts">${a.btn}</span>` : ''}</div>`).join(''));
   const ids = new Set(A.filter((a) => a.tone !== 'info').map((a) => a.id));
   const nb = $('#navbadge'); nb.hidden = !ids.size; nb.textContent = ids.size || '';
   const last = Math.max(0, ...sources().map((s) => s.syncedAt || 0));
@@ -132,6 +156,9 @@ function show(v) {
   document.querySelectorAll('.view').forEach((s) => s.classList.toggle('on', s.id === 'v-' + v));
   document.querySelectorAll('.nav [data-view]').forEach((b) => { b.classList.toggle('on', b.dataset.view === v); b.setAttribute('aria-current', b.dataset.view === v ? 'page' : 'false'); });
   $('#ptitle').textContent = TITLES[v];
+  // Sync and Add account on Overview and Accounts; the window control on Risk; the cog everywhere.
+  const acts = v === 'overview' || v === 'accounts';
+  $('#addBtn').hidden = !acts; $('#riskWin').hidden = v !== 'risk';
   render();
   document.querySelector('.main').scrollTop = 0; window.scrollTo(0, 0);
 }
@@ -144,7 +171,8 @@ function render() {
   const T = totals();
   const empty = !sources().length;
   $('#ovEmpty').hidden = !empty; $('#ovMain').hidden = empty;
-  $('#syncAll').hidden = empty;
+  $('#syncAll').hidden = empty || !(view === 'overview' || view === 'accounts');
+  $('.headacts .vr').hidden = $('#addBtn').hidden && $('#riskWin').hidden;
   if (empty) renderEmpty();
   else if (view === 'overview') renderOverview(T);
   if (view === 'accounts') renderAccounts(T);
@@ -154,14 +182,62 @@ function render() {
 }
 
 /* ---------- risk ---------- */
-// Beta and correlation need daily prices for the stocks and funds held and for the S&P 500 (SPY). The free source for
-// those is Schwab's Market Data API, which isn't connected yet, so this view says what it needs instead of guessing.
+// Beta and correlation against the S&P 500 need daily prices for the stocks and funds held and for SPY. The free
+// source is Schwab's Market Data API. Until the app has those numbers (S.risk), this view says what it needs.
+const RISK_WIN = { '90d': '90 days', '1y': '1 year', '3y': '3 years' };
+const betaWords = (b, c) => {
+  let t = b < 0.2 ? 'Doesn\u2019t move with the market' : b < 0.8 ? `Moves less than the S&P, about ${b.toFixed(1)}x` : b <= 1.2 ? 'Moves about the same as the S&P' : `Moves about ${b.toFixed(1)}x the S&P`;
+  if (b >= 0.2 && c != null) t += c < 0.5 ? ', but often goes its own way' : c >= 0.8 ? ', and follows it closely' : '';
+  return t + '.';
+};
+const corrWords = (r) => r >= 0.8 ? 'move together closely' : r >= 0.5 ? 'usually move together' : r >= 0.2 ? 'sometimes move together' : r > -0.2 ? 'are mostly unrelated' : 'tend to move in opposite directions';
+const signed2 = (r) => (r < 0 ? '\u2212' : '') + Math.abs(r).toFixed(2);
 function renderRisk() {
-  const schwab = sources().some((s) => s.kind === 'schwab');
-  put($('#riskBody'), `<div class="card riskempty"><div class="logo" style="justify-content:center;padding:0 0 14px"><i style="width:44px;height:44px;font-size:22px;border-radius:12px">β</i></div>
-    <h2>Beta and correlation need stock price history</h2>
-    <p>This view measures how your money moves with the S&amp;P 500, using daily prices for what you hold. Those prices come free from Schwab's <b>Market Data</b> API.</p>
-    <p>${schwab ? 'Add the Market Data product to your Schwab developer app, then sign in to Schwab again from Accounts.' : 'Connect Schwab with both the Accounts and Trading and the Market Data products, and this view fills in.'}</p></div>`);
+  const R = S.risk && S.risk.windows && S.risk.windows[riskWin];
+  document.querySelectorAll('#riskWin button').forEach((b) => b.classList.toggle('on', b.dataset.rw === riskWin));
+  if (!R) {
+    const schwab = sources().some((s) => s.kind === 'schwab');
+    return put($('#riskBody'), `<div class="card riskempty"><div class="logo" style="justify-content:center;padding:0 0 14px"><i style="width:44px;height:44px;font-size:22px;border-radius:12px">\u03b2</i></div>
+      <h2>Beta and correlation need stock price history</h2>
+      <p>This view measures how your money moves with the S&amp;P 500, using daily prices for what you hold. Those prices come free from Schwab's <b>Market Data</b> API.</p>
+      <p>${schwab ? 'Add the Market Data product to your Schwab developer app, then sign in to Schwab again from Accounts.' : 'Connect Schwab with both the Accounts and Trading and the Market Data products, and this view fills in.'}</p></div>`);
+  }
+  if (!(R.points >= 40)) return put($('#riskBody'), `<div class="card riskempty"><h2>Not enough history for this window yet</h2><p>Try a shorter window. This one needs at least 40 price moves.</p></div>`);
+  const T = totals(), assets = T.total + T.by.debt, b = R.beta, pos = (x) => Math.max(0, Math.min(100, x / 3 * 100));
+  const moving = R.classes.filter((c) => c.beta > 0 && c.share > 0), contrib = moving.map((c) => ({ ...c, part: c.share * c.beta / b }));
+  const colorOf = { stocks: 'var(--s1)', crypto: 'var(--s4)', bonds: 'var(--s3)' };
+  const crypto = R.classes.find((c) => c.key === 'crypto'), cpart = contrib.find((c) => c.key === 'crypto');
+  const hero = `<div class="card pad"><div class="riskhero"><div>
+      <div class="lab cap" style="font-size:13px;font-weight:500">Your portfolio's beta <span class="chip">vs S&amp;P 500</span></div>
+      <div class="big num">${b.toFixed(2)}</div>
+      <p class="explain"><b>Your money moves about ${b.toFixed(1)}x the S&amp;P 500.</b> On a day the S&amp;P drops 1%, your net worth has tended to drop about ${b.toFixed(1)}%, roughly ${esc(usd(assets * b / 100))} today.</p></div>
+    <div><div class="scale"><div class="track"></div><div class="mk" style="left:0%"><span style="left:0;transform:none">Cash</span></div><div class="mk" style="left:33.3%"><span>S&amp;P 500 = 1.0</span></div><div class="you" style="left:${pos(b).toFixed(1)}%" title="Your beta ${b.toFixed(2)}"></div>
+      <div class="ax" style="left:0;transform:none">0</div><div class="ax" style="left:33.3%">1</div><div class="ax" style="left:66.6%">2</div><div class="ax" style="left:100%;transform:translateX(-100%)">3</div></div>
+      <div class="cap" style="margin-top:14px">Where your market swings come from</div>
+      <div class="contrib num">${contrib.map((c) => `<i style="width:${(c.part * 100).toFixed(1)}%;background:${colorOf[c.key] || 'var(--s2)'}"></i>`).join('')}</div>
+      <div class="cap num legendrow">${contrib.map((c) => `<span><span class="sw" style="background:${colorOf[c.key] || 'var(--s2)'}"></span>${esc(c.label)} ${Math.round(c.part * 100)}%</span>`).join('')}${crypto && cpart ? `<span class="faint">Crypto is ${Math.round(crypto.share * 100)}% of your money but ${Math.round(cpart.part * 100)}% of the swing.</span>` : ''}</div></div></div></div>`;
+  const rows = R.classes.map((c) => c.share > 0 ? `<div class="brow"><div><div class="ttl">${esc(c.label)}</div><div class="sub">${Math.round(c.share * 100)}% of assets</div></div><div class="bplot"><span class="ref" style="left:33.3%"></span>${c.beta > 0 ? `<i style="width:${pos(c.beta).toFixed(1)}%"></i>` : ''}</div><div class="r ttl">${c.beta.toFixed(2)}</div><div class="mean cap">${esc(betaWords(c.beta, c.corr))}${riskWin === '3y' && c.key === 'crypto' ? ' Crypto uses 1 year at most.' : ''}</div></div>`
+    : `<div class="brow"><div><div class="ttl na">${esc(c.label)}</div><div class="sub">None held</div></div><div class="bplot"><span class="ref" style="left:33.3%"></span></div><div class="r ttl na">\u2013</div><div class="mean cap na">Shows up here if you add ${c.key === 'bonds' ? 'a bond fund' : 'some'}.</div></div>`).join('');
+  const L = R.corr.labels, M = R.corr.m;
+  let mx = '<div></div>' + L.map((l) => `<div class="lab colh">${esc(l)}</div>`).join('');
+  L.forEach((l, i) => {
+    mx += `<div class="lab">${esc(l)}</div>`;
+    L.forEach((_, j) => {
+      if (j > i) { mx += '<div class="c blank"></div>'; return; }
+      if (i === j) { mx += '<div class="c self">1.00</div>'; return; }
+      const r = M[i][j], col = `color-mix(in oklab, ${r >= 0 ? 'var(--div-pos)' : 'var(--div-neg)'} ${Math.round(Math.abs(r) * 100)}%, var(--div-mid))`;
+      mx += `<div class="c" style="background:${col};color:${Math.abs(r) > 0.55 ? '#fff' : 'var(--text)'}" title="${esc(L[i])} and ${esc(l)}: ${signed2(r)}">${signed2(r)}</div>`;
+    });
+  });
+  const si = L.indexOf('Stocks and funds'), ci = L.indexOf('Crypto'), pair = si >= 0 && ci >= 0 ? M[Math.max(si, ci)][Math.min(si, ci)] : null;
+  put($('#riskBody'), hero + `<div class="grid2" style="grid-template-columns:minmax(0,1.2fr) minmax(0,1fr)">
+    <div class="card pad"><h2 class="h2">Beta by asset class</h2><p class="cap" style="margin:2px 0 14px">How much each part moves when the S&amp;P 500 moves 1%. The dashed line is the S&amp;P itself.</p>
+      <div class="betas num"><div class="brow hdr"><div class="cap">Asset class</div><div class="axis"><span style="left:0">0</span><span style="left:33.3%;transform:translateX(-50%)">1 \u00b7 S&amp;P</span><span style="left:66.6%;transform:translateX(-50%)">2</span><span style="right:0">3</span></div><div class="cap r">Beta</div></div>${rows}</div></div>
+    <div class="card pad"><h2 class="h2">How they move together</h2><p class="cap" style="margin:2px 0 14px">Correlation of price moves over the past ${esc(RISK_WIN[riskWin])}. 1 means they rise and fall together, 0 means unrelated.</p>
+      <div class="matrix" style="grid-template-columns:130px repeat(${L.length},minmax(0,1fr))">${mx}</div>
+      <div class="divleg"><span>\u22121 opposite</span><span class="ramp"></span><span>+1 together</span></div>
+      ${pair != null ? `<p class="explain" style="margin-top:12px"><b>Crypto and your stocks: ${signed2(pair)}.</b> They ${corrWords(pair)}.</p>` : ''}</div></div>
+    <p class="cap foot-note">Based on price moves of what you hold today, measured against the S&amp;P 500 (SPY). It shows how today's mix would have behaved, not your past returns. Past behavior doesn't predict future moves.</p>`);
 }
 
 function renderEmpty() {
@@ -177,7 +253,14 @@ function renderEmpty() {
 // The value at a time: saved history where it exists, else the estimate.
 function series() {
   const A = actual(), E = estimate(), fa = A.length ? A[0][0] : Infinity;
-  const Eb = E.filter((p) => p[0] < fa - 864e5 / 2);
+  let Eb = E.filter((p) => p[0] < fa - 864e5 / 2);
+  // The estimate uses today's holdings, so where saved history starts it rarely equals what was saved that day.
+  // Scale the whole estimate so its last point meets the first saved one, and the line is continuous.
+  if (A.length && Eb.length) {
+    const at = valueAt(E, fa + 864e5 / 2) ?? Eb.at(-1)[1];
+    const k = at > 0 && A[0][1] > 0 ? A[0][1] / at : 1;
+    if (isFinite(k) && k > 0) Eb = Eb.map((p) => [p[0], p[1] * k]);
+  }
   return { A, E: Eb, all: [...Eb, ...A].sort((a, b) => a[0] - b[0]) };
 }
 function rangeStart(all) {
@@ -215,7 +298,7 @@ function renderOverview(T) {
   put($('#owed'), T.by.debt ? `<span class="muted">Owed on cards and loans</span><span>−${esc(usd(T.by.debt))}</span>` : '<span class="muted">No cards or loans connected</span><span></span>');
   // Largest holdings
   const top = allHoldings(T).slice(0, 5);
-  put($('#topHold'), top.map((h) => `<li class="row"><div class="mono sm" style="background:${h.color}">${badge(h.sym)}</div><div><div class="ttl">${esc(h.sym)}</div><div class="sub">${esc(h.name)}</div></div><div class="barcol"><div class="bar"><i style="width:${Math.min(100, Math.max(0, h.share)).toFixed(1)}%"></i></div></div><div class="r">${esc(usd(h.usd))}</div><div class="r cap">${h.share < 1 ? '<1' : Math.round(h.share)}%</div></li>`).join('') || '<li class="emptyline">Holdings show here once an account syncs.</li>');
+  put($('#topHold'), top.map((h) => `<li class="row"><div class="mono sm" style="background:${h.color}">${badge(h.sym)}</div><div><div class="ttl one">${esc(h.title)}</div><div class="sub one" title="${esc(h.name)}">${esc(h.name || h.where)}</div></div><div class="r">${esc(usd(h.usd))}</div><div class="r cap">${h.share < 1 ? '<1' : Math.round(h.share)}%</div></li>`).join('') || '<li class="emptyline">Holdings show here once an account syncs.</li>');
 }
 
 function renderKpis(T, all) {
@@ -291,40 +374,48 @@ function draw() {
 new ResizeObserver(() => draw()).observe($('#chart'));
 
 /* ---------- holdings ---------- */
-// Stocks, funds, cash and counted crypto in one list, largest first. A holding kept in more than one place has
-// one child row for each place.
+// Stocks, funds, cash, coins and DeFi positions in one list, largest first. Each row says where it is held as
+// "account · place"; a holding kept in more than one place has one child row for each.
 function allHoldings(T) {
   const px = PX(), ch = S.prices.ch || {}, NW = T.total || 1, v = pview();
-  const kids = {};
+  const kids = {}, defi = new Set();
   for (const s of sources()) for (const a of s.accounts || []) {
     if (a.excluded) continue;
     for (const h of a.holdings || []) {
-      if (h.kind === 'security') (kids['s:' + String(h.sym || h.name || '?')] ||= []).push({ label: a.name, where: s.name, qty: h.sym === 'Cash' ? null : h.qty, usd: Number(h.usd) || 0 });
-      else if (h.kind === 'crypto' && Calc.counts(h, v)) (kids['c:' + String(h.sym || '?').toUpperCase()] ||= []).push({ label: h.name || h.sym, where: s.name + (h.chain ? ' \u00b7 ' + h.chain : ''), qty: h.qty, usd: Calc.holdingUsd(h, px, v) });
+      if (h.kind === 'security') (kids['s:' + String(h.sym || h.name || '?')] ||= []).push({ label: a.name, where: s.name + ' \u00b7 ' + a.name, qty: h.sym === 'Cash' ? null : h.qty, usd: Number(h.usd) || 0 });
+      else if (h.kind === 'crypto' && Calc.counts(h, v)) {
+        const sym = String(h.sym || '?').toUpperCase(), isDefi = !!(h.usdRow || h.qty == null);
+        if (isDefi) defi.add(sym);
+        (kids['c:' + sym] ||= []).push({ label: h.name || h.sym, where: isDefi ? (h.chain || 'DeFi') + ' \u00b7 ' + s.name : s.name + (h.chain ? ' \u00b7 ' + h.chain : ''), qty: h.qty, usd: Calc.holdingUsd(h, px, v) });
+      }
     }
   }
-  const sec = Calc.securityHoldings(sources()).map((h) => ({ id: 's:' + h.sym, type: 'sec', sym: h.sym, name: h.sym === 'Cash' ? 'Cash and money market' : h.name, where: h.accounts, qty: h.sym === 'Cash' ? null : h.qty, price: h.sym === 'Cash' || !h.qty ? null : h.usd / h.qty, ch: null, usd: h.usd, tag: h.sym === 'Cash' ? 'Cash' : 'Fund or stock', color: h.sym === 'Cash' ? '#5b6472' : '#1a1f2b' }));
+  const sec = Calc.securityHoldings(sources()).map((h) => ({ id: 's:' + h.sym, type: 'sec', sym: h.sym, name: h.sym === 'Cash' ? 'Cash and money market' : h.name, qty: h.sym === 'Cash' ? null : h.qty, price: h.sym === 'Cash' || !h.qty ? null : h.usd / h.qty, ch: null, usd: h.usd, tag: h.sym === 'Cash' ? 'Cash' : 'Fund or stock', color: h.sym === 'Cash' ? '#5b6472' : '#1a1f2b' }));
   const cr = Calc.cryptoHoldings(sources(), px, v).filter((h) => !h.hidden).map((h) => {
-    const p = h.cg && px[h.cg];
-    return { id: 'c:' + h.sym, type: 'crypto', sym: h.sym, name: h.name, where: h.where, qty: h.noqty ? null : h.qty, price: p || (h.qty && !h.noqty ? h.usd / h.qty : null), ch: h.cg ? ch[h.cg] : null, usd: h.usd, tag: 'Crypto', color: coinColor(h.sym), hideKey: h.sym };
+    const p = h.cg && px[h.cg], isDefi = defi.has(h.sym);
+    const title = isDefi ? DEFI_NAME[h.sym] || h.sym : h.sym;
+    const name = isDefi ? (h.name && h.name !== h.sym ? h.name : '') : COIN_NAME[h.sym] || (h.name && h.name !== h.sym ? h.name : '');
+    return { id: 'c:' + h.sym, type: 'crypto', sym: h.sym, title, name, qty: h.noqty ? null : h.qty, price: isDefi ? null : p || (h.qty && !h.noqty ? h.usd / h.qty : null), ch: !isDefi && h.cg ? ch[h.cg] : null, usd: h.usd, tag: isDefi ? 'DeFi' : 'Crypto', color: coinColor(h.sym), hideKey: h.sym };
   });
-  return [...sec, ...cr].map((h) => ({ ...h, kids: (kids[h.id] || []).length > 1 ? kids[h.id].sort((a, b) => b.usd - a.usd) : null, share: h.usd / NW * 100 })).sort((a, b) => b.usd - a.usd);
+  return [...sec, ...cr].map((h) => {
+    const k = kids[h.id] || [];
+    return { ...h, title: h.title || h.sym, kids: k.length > 1 ? k.sort((a, b) => b.usd - a.usd) : null, where: k.length === 1 ? k[0].where : k.length ? k.length + ' places' : '', share: h.usd / NW * 100 };
+  }).sort((a, b) => b.usd - a.usd);
 }
 
 function renderHoldings(T) {
   document.querySelectorAll('#hfilter button').forEach((b) => b.classList.toggle('on', b.dataset.f === hfilter));
   const rows = allHoldings(T).filter((h) => hfilter === 'all' || h.type === hfilter);
-  const fmtPrice = (p) => p == null ? '<span class="faint">–</span>' : esc(usd(p, p < 1 ? 4 : p < 10 ? 3 : 2));
+  const fmtPrice = (p) => p == null ? '<span class="faint">–</span>' : esc(priceStr(p));
   const chg = (r) => r == null || !isFinite(r) ? '<span class="faint">–</span>' : `<span class="${r > 0 ? 'up' : r < 0 ? 'down' : 'muted'}">${esc(pct(r))}</span>`;
   const dash = '<span class="faint">–</span>';
   put($('#holdTable'), rows.map((h) => {
     const o = h.kids && open.has(h.id);
-    const where = h.kids ? h.kids.length + ' places' : h.where.join(', ');
-    return `<tr class="${h.kids ? 'par' + (o ? ' open' : '') : ''}"${h.kids ? ` data-xp="${esc(h.id)}" aria-expanded="${o}" tabindex="0"` : ''}><td><div class="hcell">${h.kids ? `<span class="chev" aria-hidden="true">${CHEV}</span>` : '<span class="chevgap"></span>'}<div class="mono" style="background:${h.color}">${badge(h.sym)}</div><div><div class="ttl">${esc(h.sym)}<span class="tag">${esc(h.tag)}</span></div><div class="sub">${esc(h.name)}</div></div></div></td>
-    <td class="muted">${esc(where)}</td><td class="r">${h.qty == null ? dash : esc(qtyf(h.qty))}</td><td class="r">${fmtPrice(h.price)}</td><td class="r">${chg(h.ch)}</td>
+    return `<tr class="${h.kids ? 'par' + (o ? ' open' : '') : ''}"${h.kids ? ` data-xp="${esc(h.id)}" aria-expanded="${o}" tabindex="0"` : ''}><td><div class="hcell">${h.kids ? `<span class="chev" aria-hidden="true">${CHEV}</span>` : '<span class="chevgap"></span>'}<div class="mono" style="background:${h.color}">${badge(h.sym)}</div><div class="hname"><div class="ttl">${esc(h.title)}<span class="tag">${esc(h.tag)}</span></div>${h.name ? `<div class="sub one" title="${esc(h.name)}">${esc(h.name)}</div>` : ''}</div></div></td>
+    <td class="muted one" title="${esc(h.where)}">${esc(h.where)}</td><td class="r">${h.qty == null ? dash : esc(qtyf(h.qty))}</td><td class="r">${fmtPrice(h.price)}</td><td class="r">${chg(h.ch)}</td>
     <td class="r" style="font-weight:600">${esc(usd(h.usd))}</td><td><div class="sharebar"><div class="bar"><i style="width:${Math.min(100, Math.max(0, h.share)).toFixed(1)}%"></i></div><span class="cap">${h.share < 1 ? '<1' : Math.round(h.share)}%</span></div></td>
-    <td class="r">${h.hideKey ? `<button class="btn sm ghost" data-hide="${esc(h.hideKey)}" title="Leave this token out of totals">Hide</button>` : ''}</td></tr>`
-      + (o ? h.kids.map((k) => `<tr class="kid"><td>${esc(k.label)}</td><td class="muted">${esc(k.where)}</td><td class="r">${k.qty == null ? dash : esc(qtyf(k.qty))}</td><td></td><td></td><td class="r">${esc(usd(k.usd))}</td><td></td><td></td></tr>`).join('') : '');
+    <td class="r">${h.hideKey ? `<button class="iconbtn" data-hmenu="${esc(h.hideKey)}" aria-label="More actions for ${esc(h.title)}" aria-haspopup="menu">${ICON.more}</button>` : ''}</td></tr>`
+      + (o ? h.kids.map((k) => `<tr class="kid"><td class="one" title="${esc(k.label)}">${esc(k.label)}</td><td class="muted one" title="${esc(k.where)}">${esc(k.where)}</td><td class="r">${k.qty == null ? dash : esc(qtyf(k.qty))}</td><td></td><td></td><td class="r">${esc(usd(k.usd))}</td><td></td><td></td></tr>`).join('') : '');
   }).join('')
     || `<tr><td colspan="8" class="muted">${hfilter === 'sec' ? 'Connect Schwab or another brokerage to see stocks and funds here.' : hfilter === 'crypto' ? 'Add a crypto wallet to see tokens here.' : 'Holdings show here once an account syncs.'}</td></tr>`);
   $('#pxnote').textContent = S.prices.err ? S.prices.err : S.prices.at ? 'Coin prices from CoinGecko, updated ' + timeStr(S.prices.at) : '';
@@ -339,7 +430,9 @@ function renderNotCounted() {
   const U = Calc.unpricedHoldings(sources(), PX(), pview()), H = hidden();
   if (!U.length && !H.length) return put($('#unpriced'), '');
   const counted = U.filter((u) => u.included).length;
-  const rows = U.map((u) => `<tr><td><div class="ttl">${esc(u.sym)}</div><div class="sub">${esc(u.name && u.name !== u.sym ? u.name : '')}</div></td><td class="muted">${esc(u.chain || '')}</td><td class="r">${esc(u.qty == null ? '–' : qtyf(u.qty))}</td><td class="muted">${esc(u.reason)}</td><td class="r">${u.included ? `<span class="cap">Counted at ${esc(usd(u.usd))}</span> <button class="btn sm ghost" data-exclude="${esc(u.key)}">Stop counting</button>` : `<button class="btn sm ghost" data-include="${esc(u.key)}">Count it anyway</button><button class="btn sm ghost" data-hide="${esc(String(u.sym).toUpperCase())}">Hide</button>`}</td></tr>`).join('')
+  const acct = {};
+  for (const s of sources()) for (const a of s.accounts || []) for (const h of a.holdings || []) acct[Calc.holdKey(h)] = s.name;
+  const rows = U.map((u) => `<tr><td><div class="ttl">${esc(u.sym)}</div><div class="sub">${esc(u.name && u.name !== u.sym ? u.name : '')}</div></td><td class="muted one" title="${esc([acct[u.key], u.chain].filter(Boolean).join(' \u00b7 '))}">${esc([acct[u.key], u.chain].filter(Boolean).join(' \u00b7 '))}</td><td class="r">${esc(u.qty == null ? '–' : qtyf(u.qty))}</td><td class="muted">${esc(u.reason)}</td><td class="r">${u.included ? `<span class="cap">Counted at ${esc(usd(u.usd))}</span> <button class="btn sm ghost" data-exclude="${esc(u.key)}">Stop counting</button>` : `<button class="btn sm ghost" data-include="${esc(u.key)}">Count it anyway</button><button class="btn sm ghost" data-hide="${esc(String(u.sym).toUpperCase())}">Hide</button>`}</td></tr>`).join('')
     + H.map((sym) => `<tr><td><div class="ttl">${esc(sym)}</div><div class="sub">Hidden by you</div></td><td></td><td></td><td class="muted">Left out of totals and lists</td><td class="r"><button class="btn sm ghost" data-show="${esc(sym)}">Show</button></td></tr>`).join('');
   put($('#unpriced'), `<div class="card xp${open.has('unp') ? ' open' : ''}" id="unp"><button class="xhead" data-xp="unp" aria-expanded="${open.has('unp')}"><span class="chev" aria-hidden="true">${CHEV}</span><b>${U.length} ${U.length === 1 ? 'token' : 'tokens'} not counted</b><span class="cap">${counted ? 'No reliable market price. You chose to count ' + counted + '; the rest count as $0.' : 'No reliable market price, so each counts as $0.'}</span><span class="cap" style="margin-left:auto">Hidden: ${H.length || 'none'}</span></button>
     <div class="xbody"><table class="num"><thead><tr><th>Token</th><th>Held in</th><th class="r">Amount</th><th>Why</th><th></th></tr></thead><tbody>${rows}</tbody></table><p class="cap" style="margin:8px 12px 0">Never trade, swap or \u201cclaim\u201d a token you don't recognize. Airdropped tokens are a common way to steal crypto.</p></div></div>`);
@@ -363,7 +456,7 @@ function statusLine(s) {
   if (st.needsLogin) return L('crit', (s.kind === 'schwab' ? 'Sign-in needed' : 'Reconnect needed') + '. Last synced ' + esc(ago(s.syncedAt)));
   if (st.err) return L('crit', esc(st.err), s.syncedAt ? 'Last good sync ' + esc(ago(s.syncedAt)) : '');
   if (s.kind === 'manual') { const t = s.accounts[0] && s.accounts[0].updatedAt; const old = t && Date.now() - t > 35 * 864e5; return L(old ? 'warn' : 'ok', 'Typed in ' + esc(ago(t)), old ? 'Worth updating' : ''); }
-  if (st.partial || st.warn) return L('warn', 'Synced ' + esc(ago(s.syncedAt)), esc(st.warn || 'Part of it couldn\u2019t be read'));
+  if (st.partial || st.warn) return `<div title="${esc(st.warn || '')}">` + L('warn', 'Synced ' + esc(ago(s.syncedAt)), esc(plainWarn(st.warn) || 'Part of it couldn\u2019t be read.')) + '</div>';
   return L('ok', 'Synced ' + esc(ago(s.syncedAt)) + (s.kind === 'schwab' && s.signInDue ? ' · sign-in good until ' + esc(dateStr(s.signInDue)) : ''));
 }
 
@@ -409,6 +502,15 @@ function openMenu(btn) {
   m.style.left = Math.max(8, Math.min(r.right - mw, innerWidth - mw - 8)) + 'px';
   m.style.top = (r.bottom + 4 + mh > innerHeight - 8 ? Math.max(8, r.top - mh - 4) : r.bottom + 4) + 'px';
   m.querySelector('.mi, select')?.focus();
+}
+function openHoldMenu(btn) {
+  const sym = btn.dataset.hmenu, m = $('#menu');
+  m.innerHTML = `<div class="mh">${esc(DEFI_NAME[sym] || sym)}</div><button class="mi" role="menuitem" data-hide="${esc(sym)}">Hide from totals and lists</button>`;
+  m.hidden = false; menuFor = btn;
+  const r = btn.getBoundingClientRect(), mw = m.offsetWidth, mh = m.offsetHeight;
+  m.style.left = Math.max(8, Math.min(r.right - mw, innerWidth - mw - 8)) + 'px';
+  m.style.top = (r.bottom + 4 + mh > innerHeight - 8 ? Math.max(8, r.top - mh - 4) : r.bottom + 4) + 'px';
+  m.querySelector('.mi').focus();
 }
 function closeMenu() { const m = $('#menu'); if (!m.hidden) { m.hidden = true; m.innerHTML = ''; if (menuFor && document.contains(menuFor)) menuFor.focus(); menuFor = null; } }
 
@@ -531,7 +633,7 @@ function openSettings(tab) {
   $('#setdlg').hidden = false;
   $('#cogBtn').classList.add('on'); $('#cogBtn').setAttribute('aria-expanded', 'true');
   renderSettings();
-  ($('#setTabs .on') || $('#setClose')).focus();
+  $('#setdlg .sheet').focus();
 }
 function closeSettings() {
   if (!setTab) return;
@@ -589,7 +691,7 @@ function renderSettings() {
 /* ---------- events ---------- */
 document.addEventListener('click', async (e) => {
   const m = $('#menu');
-  if (!m.hidden && !m.contains(e.target) && !e.target.closest('[data-menu]')) closeMenu();
+  if (!m.hidden && !m.contains(e.target) && !e.target.closest('[data-menu], [data-hmenu]')) closeMenu();
   if (setTab && e.target.id === 'setdlg') return closeSettings();
   const b = e.target.closest('button');
   const xp = e.target.closest('[data-xp]');
@@ -607,13 +709,15 @@ document.addEventListener('click', async (e) => {
   if (b.id === 'fCancel' || b.id === 'fClose') return closeForm();
   if (b.id === 'syncAll') { b.disabled = true; b.querySelector('span').textContent = 'Syncing\u2026'; await api.syncAll(); b.disabled = false; b.querySelector('span').textContent = 'Sync'; return; }
   if (d.menu) { if (menuFor === b) return closeMenu(); closeMenu(); return openMenu(b); }
+  if (d.hmenu) { if (menuFor === b) return closeMenu(); closeMenu(); return openHoldMenu(b); }
+  if (d.rw) { riskWin = d.rw; return render(); }
   if (d.r) { range = d.r; hoverT = null; document.querySelectorAll('#range button').forEach((x) => x.classList.toggle('on', x === b)); return render(); }
   if (d.f) { hfilter = d.f; return render(); }
   if (d.add) return openForm(null, d.add);
   if (d.type) { fs.type = d.type; fs.chain = ''; msg(''); drawForm(); if (d.type === 'wallet') $('#f-addr')?.focus(); return; }
   if (d.go) return go(d.go, b);
   if (d.help) return api.openHelp({ which: d.help });
-  if (d.hide) return api.setPref({ key: 'hide', value: d.hide });
+  if (d.hide) { closeMenu(); return api.setPref({ key: 'hide', value: d.hide }); }
   if (d.show) return api.setPref({ key: 'show', value: d.show });
   if (d.include) return api.setPref({ key: 'include', value: d.include });
   if (d.exclude) return api.setPref({ key: 'exclude', value: d.exclude });

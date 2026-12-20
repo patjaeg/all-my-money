@@ -15,6 +15,11 @@ function data() {
   return {
     version: 1,
     prefs: { hidden: [], openAtLogin: true },
+    // Made-up risk numbers, so the Risk view can be checked before Schwab's Market Data is connected.
+    risk: { at: now, windows: Object.fromEntries([['90d', 1.18, 0.34], ['1y', 1.11, 0.37], ['3y', 1.04, 0.31]].map(([w, beta, cs]) => [w, {
+      points: w === '90d' ? 62 : w === '1y' ? 52 : 156, beta,
+      classes: [{ key: 'stocks', label: 'Stocks and funds', share: 0.63, beta: 1.01, corr: 0.98 }, { key: 'crypto', label: 'Crypto', share: 0.2, beta: beta > 1.1 ? 2.4 : 2.1, corr: cs }, { key: 'cash', label: 'Cash', share: 0.17, beta: 0, corr: 0 }, { key: 'bonds', label: 'Bonds', share: 0, beta: null }],
+      corr: { labels: ['S&P 500', 'Stocks and funds', 'Crypto', 'Cash'], m: [[1, 0.97, cs + 0.01, 0.02], [0.97, 1, cs, 0.01], [cs + 0.01, cs, 1, -0.03], [0.02, 0.01, -0.03, 1]] } }])) },
     settings: {},
     backfill,
     hist: {},
@@ -38,11 +43,11 @@ function data() {
           { kind: 'crypto', sym: 'ETH', name: 'Ether', qty: 3.2, usd: 0, chain: 'Base', cg: 'ethereum' },
           { kind: 'crypto', sym: 'USDC', name: 'USD Coin', qty: 5100, usd: 0, chain: 'Arbitrum', cg: 'usd-coin' },
           { kind: 'crypto', sym: 'HL-PERPS', name: 'Hyperliquid perps account', qty: null, usd: 2400, chain: 'Hyperliquid', cg: null },
-          { kind: 'crypto', sym: 'PENDLE-PT', name: 'Pendle PT sDEMO, expires Feb 25, 2027 (Arbitrum)', qty: null, usd: 4200, chain: 'Pendle', cg: null, key: 'pendle:42161:demo:pt', usdRow: true, pv: 2 },
+          { kind: 'crypto', sym: 'PENDLE-PT', name: 'Pendle PT sDEMO, expires Jun 24, 2027 (Base)', qty: null, usd: 4200, chain: 'Pendle', cg: null, key: 'pendle:8453:demo:pt', usdRow: true, pv: 2 },
           { kind: 'crypto', sym: 'LIGHTER', name: 'Lighter trading account', qty: null, usd: 1650, chain: 'Lighter', cg: null, key: 'lighter:acct:1', usdRow: true, pv: 2 },
           { kind: 'crypto', sym: 'LIGHTER-POOL', name: 'Lighter LLP (0.01% of the pool)', qty: null, usd: 900, chain: 'Lighter', cg: null, key: 'lighter:pool:1', usdRow: true, pv: 2 },
-          { kind: 'crypto', sym: 'POLYMARKET', name: 'Polymarket: Will it snow in Atlanta this year? (No)', qty: null, usd: 620, chain: 'Polymarket', cg: null, key: 'poly:demo1', usdRow: true, pv: 2 },
-          { kind: 'crypto', sym: 'MAX', name: 'MAX', qty: 40000, price: 0.52, usd: 0, chain: 'Hyperliquid spot', cg: null, key: 'hl:spot:demo-max', pv: 3 },
+          { kind: 'crypto', sym: 'POLYMARKET', name: 'Polymarket: Will the home team win the final? (No)', qty: null, usd: 620, chain: 'Polymarket', cg: null, key: 'poly:demo1', usdRow: true, pv: 2 },
+          { kind: 'crypto', sym: 'ZZZ', name: 'ZZZ', qty: 12000, price: 0.31, usd: 0, chain: 'Hyperliquid spot', cg: null, key: 'hl:spot:demo-zzz', pv: 3 },
           { kind: 'crypto', sym: 'CLAIM-ETH', name: 'Token name hidden (looks like an ad)', qty: 5000, usd: 0, chain: 'Base', cg: null, key: 'evm:base:demo-claim', pv: 2 }] }] },
       { id: 'wsol', kind: 'wallet', chain: 'solana', addr: 'DemoWa11etAddressForTests111111111111111', name: 'Solana wallet', syncedAt: now - 4 * 60e3, accounts: [
         { id: 'wsol:w', name: 'Solana wallet', cat: 'crypto', fromHoldings: true, holdings: [

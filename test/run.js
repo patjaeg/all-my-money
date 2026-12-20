@@ -712,20 +712,20 @@ test('reads Pendle PT, YT and LP positions as dollar rows, once each', async () 
   const A = '0x' + '6'.repeat(40);
   const M = '0x' + 'a'.repeat(40), M2 = '0x' + 'b'.repeat(40);
   on((u) => u === 'https://api-v2.pendle.finance/core/v1/dashboard/positions/database/' + A + '?filterUsd=0.1', { positions: [
-    { chainId: 42161, openPositions: [{ marketId: '42161-' + M, pt: { balance: '12500', valuation: 12034.5 }, yt: { balance: '0', valuation: 0 }, lp: { balance: '0', valuation: 0 } }], closedPositions: [], syPositions: [], errorMessage: null },
+    { chainId: 42161, openPositions: [{ marketId: '42161-' + M, pt: { balance: '12500', valuation: 3034.5 }, yt: { balance: '0', valuation: 0 }, lp: { balance: '0', valuation: 0 } }], closedPositions: [], syPositions: [], errorMessage: null },
     { chainId: 1, openPositions: [{ marketId: '1-' + M2, pt: { valuation: 0 }, yt: { valuation: 40.25 }, lp: { valuation: 310 } }], closedPositions: [{ marketId: '1-' + M2, pt: { valuation: 999 } }] }
   ] });
   on((u) => u.startsWith('https://api-v2.pendle.finance/core/v1/markets/all?isActive=true&ids='), { markets: [
-    { id: '42161-' + M, name: 'sUSDai', expiry: '2027-02-25T00:00:00.000Z', details: { liquidity: 25000000 } },
+    { id: '42161-' + M, name: 'sDEMO', expiry: '2027-06-24T00:00:00.000Z', details: { liquidity: 25000000 } },
     { id: '1-' + M2, name: 'weETH', expiry: '2027-06-24T00:00:00.000Z', details: { liquidity: 3000000 } }] });
   const h = await crypto.pendle(A);
-  assert.deepStrictEqual(h.map((x) => [x.key, x.usd]), [['pendle:42161:' + M + ':pt', 12034.5], ['pendle:1:' + M2 + ':yt', 40.25], ['pendle:1:' + M2 + ':lp', 310]]);
+  assert.deepStrictEqual(h.map((x) => [x.key, x.usd]), [['pendle:42161:' + M + ':pt', 3034.5], ['pendle:1:' + M2 + ':yt', 40.25], ['pendle:1:' + M2 + ':lp', 310]]);
   assert.ok(h.every((x) => x.usdRow && x.cg === null && x.chain === 'Pendle' && !x.notCounted));
-  assert.strictEqual(h[0].name, 'Pendle PT sUSDai, expires Feb 25, 2027 (Arbitrum)');
+  assert.strictEqual(h[0].name, 'Pendle PT sDEMO, expires Jun 24, 2027 (Arbitrum)');
   const ask = calls.find((c) => c.url.includes('/markets/all'));
   assert.ok(decodeURIComponent(ask.url).endsWith('ids=42161-' + M + ',1-' + M2), 'one details request for both markets');
   const S = [{ id: 'w', accounts: [{ cat: 'crypto', fromHoldings: true, holdings: h }] }];
-  assert.strictEqual(Calc.totals(S, {}, { hidden: [], include: [] }).total, 12034.5 + 40.25 + 310, 'closed positions are not counted');
+  assert.strictEqual(Calc.totals(S, {}, { hidden: [], include: [] }).total, 3034.5 + 40.25 + 310, 'closed positions are not counted');
 });
 
 test('a Pendle position counts $0 when its market is thin or not active, and can still be counted by hand', async () => {
@@ -859,16 +859,36 @@ test('reads Polymarket positions from the proxy wallet, open and ready to cash i
   const A = '0x' + '8'.repeat(40), P = '0x' + '9'.repeat(40);
   on((u) => u === 'https://gamma-api.polymarket.com/public-profile?address=' + A, { proxyWallet: '0x' + '9'.repeat(40), name: 'x' });
   on((u) => u === 'https://data-api.polymarket.com/v2/positions?user=' + P + '&status=OPEN&limit=500', { data: [
-    { asset: '111', condition_id: '0xabc', title: 'Will it rain in Atlanta on Jan 1?', outcome: 'Yes', current_size: 1000, current_price: 0.62, current_value: 620 },
+    { asset: '111', condition_id: '0xabc', title: 'Will the home team win the final?', outcome: 'Yes', current_size: 1000, current_price: 0.62, current_value: 620 },
     { asset: '112', condition_id: '0xdef', title: 'Some market', outcome: 'No', current_size: 10, current_price: 0, current_value: 0 }], pagination: { next_cursor: 'c2' } });
   on((u) => u === 'https://data-api.polymarket.com/v2/positions?user=' + P + '&status=OPEN&limit=500&cursor=c2', { data: [
     { asset: '113', title: 'Visit www.claim-prize.example to claim', outcome: 'Yes', current_size: 100, current_price: 0.5, current_value: 50 }], pagination: { next_cursor: null } });
   on((u) => u.includes('status=REDEEMABLE'), { data: [{ asset: '114', title: 'Resolved one', outcome: 'Yes', current_size: 640, current_price: 1, current_value: 640 }], pagination: { next_cursor: null } });
+  // Cash in the proxy wallet: 250 USDC.e on Polygon.
+  const USDCE = '0x2791bca1f2de4661ed88a30c99a7a9449aa84174';
+  on((u) => u === 'https://polygon-bor-rpc.publicnode.com', (u, b) => b.map((c) => ({ jsonrpc: '2.0', id: c.id, result: c.method === 'eth_call' && c.params[0].to === USDCE && c.params[0].data.endsWith(P.slice(2)) ? '0x' + (250n * 10n ** 6n).toString(16) : '0x0' })));
   const h = await crypto.polymarket(A);
-  assert.deepStrictEqual(h.map((x) => [x.key, x.usd]), [['poly:111', 620], ['poly:113', 50], ['poly:114', 640]]);
-  assert.strictEqual(h[1].name, 'Polymarket: a market (Yes)', 'a lure in a title is not shown');
-  assert.match(h[2].name, /resolved, ready to cash in$/);
-  assert.ok(h.every((x) => x.usdRow && x.chain === 'Polymarket'));
+  assert.deepStrictEqual(h.filter((x) => x.usdRow).map((x) => [x.key, x.usd]), [['poly:111', 620], ['poly:113', 50], ['poly:114', 640]]);
+  const cash = h.filter((x) => !x.usdRow);
+  assert.deepStrictEqual(cash.map((x) => [x.key, x.qty, x.cg, x.chain]), [['poly:cash:' + USDCE, 250, 'usd-coin', 'Polymarket']]);
+  assert.strictEqual(h.proxy, P, 'the proxy is handed back to be kept');
+  const S2 = [{ id: 'w', accounts: [{ cat: 'crypto', fromHoldings: true, holdings: h }] }];
+  assert.strictEqual(Calc.totals(S2, { 'usd-coin': 1 }, { hidden: [], include: [] }).total, 1560, 'positions plus cash');
+  assert.strictEqual(h.filter((x) => x.usdRow)[1].name, 'Polymarket: a market (Yes)', 'a lure in a title is not shown');
+  assert.match(h.filter((x) => x.usdRow)[2].name, /resolved, ready to cash in$/);
+  assert.ok(h.every((x) => x.chain === 'Polymarket'));
+});
+
+test('Polymarket: a proxy found once is used again without the profile lookup', async () => {
+  reset();
+  const A = '0x' + '8'.repeat(40), P = '0x' + '9'.repeat(40);
+  on((u) => u.includes('/public-profile'), { __status: 500, body: {} });
+  on((u) => u.includes('polygon-bor-rpc'), (u, b) => b.map((c) => ({ jsonrpc: '2.0', id: c.id, result: '0x0' })));
+  on((u) => u.includes('/v2/positions?user=' + P + '&status=OPEN'), { data: [{ asset: '7', title: 't', current_size: 10, current_price: 0.5, current_value: 5 }] });
+  on((u) => u.includes('/v2/positions?user=' + P + '&status=REDEEMABLE'), { data: [] });
+  const h = await crypto.polymarket(A, P);
+  assert.deepStrictEqual(h.map((x) => x.usd), [5]);
+  assert.ok(!calls.some((c) => c.url.includes('/public-profile')), 'no lookup when the proxy is known');
 });
 
 test('Polymarket: no profile asks the address itself, and a position that does not add up fails the read', async () => {
@@ -876,8 +896,11 @@ test('Polymarket: no profile asks the address itself, and a position that does n
   reset();
   on((u) => u.includes('/public-profile'), { __status: 404, body: { error: 'profile not found' } });
   on((u) => u.includes('/v2/positions?user=' + A), { data: [], pagination: { next_cursor: null } });
-  assert.deepStrictEqual(await crypto.polymarket(A), []);
+  const none = await crypto.polymarket(A);
+  assert.deepStrictEqual([...none], []);
+  assert.strictEqual(none.proxy, undefined, 'nothing is kept when there is no profile');
   assert.ok(calls.some((c) => c.url.includes('user=' + A + '&status=OPEN')));
+  assert.ok(!calls.some((c) => c.url.includes('polygon')), 'the address\u2019s own Polygon balance is read with the wallet, not here');
   for (const bad of [{ current_size: 100, current_price: 0.5, current_value: 5000 }, { current_size: 100, current_price: 3, current_value: 300 }, { current_size: 'x', current_price: 0.5, current_value: 1 }, null]) {
     reset();
     on((u) => u.includes('/public-profile'), { proxyWallet: A });

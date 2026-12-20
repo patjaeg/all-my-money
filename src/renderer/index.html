@@ -25,6 +25,7 @@
       <div class="headacts">
         <button class="btn" id="syncAll"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M20 11a8 8 0 10-2.3 5.7M20 5v6h-6"/></svg><span>Sync</span></button>
         <button class="btn pri" id="addBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add account</button>
+        <div class="seg" role="group" aria-label="Window" id="riskWin" hidden><button data-rw="90d">90 days</button><button data-rw="1y" class="on">1 year</button><button data-rw="3y">3 years</button></div>
         <span class="vr" aria-hidden="true"></span>
         <button class="iconbtn cog" id="cogBtn" aria-label="Settings" title="Settings (Ctrl+,)" aria-haspopup="dialog"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 00-.1-1.2l2-1.6-2-3.4-2.4.9a7 7 0 00-2-1.2L14 3h-4l-.5 2.5a7 7 0 00-2 1.2l-2.4-.9-2 3.4 2 1.6a7 7 0 000 2.4l-2 1.6 2 3.4 2.4-.9a7 7 0 002 1.2L10 21h4l.5-2.5a7 7 0 002-1.2l2.4.9 2-3.4-2-1.6c.1-.4.1-.8.1-1.2z"/></svg></button>
       </div>
@@ -73,8 +74,9 @@
     <section class="view" id="v-holdings">
       <div class="filters"><div class="seg" role="group" aria-label="Show" id="hfilter"><button data-f="all" class="on">All</button><button data-f="sec">Stocks and funds</button><button data-f="crypto">Crypto</button></div><span class="cap" id="pxnote"></span></div>
       <div class="card tablecard">
-        <table class="num">
-          <thead><tr><th>Holding</th><th>Held in</th><th class="r">Amount</th><th class="r">Price</th><th class="r">Today</th><th class="r">Value</th><th class="sharecol">Share of net worth</th><th class="actcol"><span class="vh">Actions</span></th></tr></thead>
+        <table class="num holdtable">
+          <colgroup><col><col style="width:184px"><col style="width:80px"><col style="width:96px"><col style="width:76px"><col style="width:104px"><col style="width:120px"><col style="width:52px"></colgroup>
+          <thead><tr><th>Holding</th><th>Held in</th><th class="r">Amount</th><th class="r">Price</th><th class="r">Today</th><th class="r">Value</th><th title="Share of net worth">Share</th><th class="actcol"><span class="vh">Actions</span></th></tr></thead>
           <tbody id="holdTable"></tbody>
         </table>
       </div>
@@ -101,7 +103,7 @@
 </div>
 <!-- SETTINGS (opened from the cog at the top right of every page, or Ctrl+,) -->
 <div class="scrim" id="setdlg" hidden>
-  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="setT">
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="setT" tabindex="-1">
     <div class="shead">
       <h2 id="setT">Settings</h2><span class="sp"></span>
       <div class="seg" role="tablist" aria-label="Settings sections" id="setTabs"><button role="tab" data-st="general">General</button><button role="tab" data-st="keys">Connections</button><button role="tab" data-st="updates">Updates</button><button role="tab" data-st="about">About</button></div>

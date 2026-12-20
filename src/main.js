@@ -88,6 +88,7 @@ function publicState() {
     demo: DEMO,
     sources: data.sources,
     snaps: data.snaps,
+    risk: DEMO ? data.risk || null : null, // computed risk numbers; only demo data has them so far
     prefs: data.prefs,
     backfill: data.backfill,
     hist: Object.fromEntries(Object.entries(data.hist || {}).map(([id, h]) => [id, h.prices])),
@@ -124,6 +125,8 @@ function mergeAccounts(src, fresh) {
 async function syncWallet(src) {
   const k = keys();
   const r = await wallets.readWallet(src, { alchemyKey: k.alchemy, solanaRpc: k.solRpc });
+  // Polymarket's proxy wallet for this address, once found (it never changes). Kept with the wallet.
+  if (r.polyProxy && /^0x[0-9a-f]{40}$/.test(r.polyProxy)) src.polyProxy = r.polyProxy;
   const prev = (src.accounts && src.accounts[0] && src.accounts[0].holdings) || [];
   const { holdings, carried, unknown } = carryForward(prev, r.holdings, r.failed || [], src.syncedAt || null, !!src.fullReadAt);
   mergeAccounts(src, [{ id: src.id + ':w', name: src.name, guessCat: 'crypto', fromHoldings: true, holdings }]);
