@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, safeStorage, Tray, Menu, Notification, shell, nativeImage, net, session, dialog, protocol } = require('electron');
+const { app, BrowserWindow, ipcMain, safeStorage, Tray, Menu, Notification, shell, nativeImage, net, session, dialog, protocol, nativeTheme } = require('electron');
 // Certificate checks can't be turned off for Node's fetch from outside the app.
 delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
 const path = require('path');
@@ -424,8 +424,9 @@ function serveApp(req) {
 function isAppPage(url) { try { const x = new URL(url); return x.protocol === 'app:' && x.host === 'bundle' && x.pathname === '/renderer/index.html'; } catch { return false; } }
 
 function createWindow(show) {
+  nativeTheme.themeSource = ['system', 'light', 'dark'].includes(data.prefs.theme) ? data.prefs.theme : 'system';
   win = new BrowserWindow({
-    width: 1280, height: 880, minWidth: 900, minHeight: 600, show: false, title: 'All My Money', backgroundColor: '#ffffff',
+    width: 1280, height: 880, minWidth: 1100, minHeight: 720, show: false, title: 'All My Money', backgroundColor: nativeTheme.shouldUseDarkColors ? '#0e1014' : '#f4f5f7',
     icon: asset('icon.png'), autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, webviewTag: false, partition: 'app-window' }
   });
@@ -558,6 +559,11 @@ function registerIpc() {
     } else if (key === 'openAtLogin') {
       data.prefs.openAtLogin = !!value;
       if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!value, args: ['--hidden'] });
+    } else if (key === 'theme') {
+      // Light, dark or follow Windows. Only these three values are kept.
+      if (!['system', 'light', 'dark'].includes(value)) return { ok: false };
+      data.prefs.theme = value;
+      nativeTheme.themeSource = value;
     } else return { ok: false };
     save(); snapshot(); push();
     return { ok: true };
@@ -584,7 +590,7 @@ function smokeTest() {
   win.webContents.on('did-fail-load', fail);
   win.webContents.on('did-finish-load', () => setTimeout(async () => {
     try {
-      const ok = await win.webContents.executeJavaScript("typeof window.api === 'object' && document.querySelector('#kpis').innerHTML.length > 0");
+      const ok = await win.webContents.executeJavaScript("typeof window.api === 'object' && document.querySelector('#foot').textContent.includes('All My Money')");
       clearTimeout(t); app.exit(ok ? 0 : 4);
     } catch { fail(); }
   }, 3000));

@@ -14,7 +14,7 @@ module.exports = function shot(win, dir) {
       if (js) await win.webContents.executeJavaScript(js).catch((e) => errs.push('step ' + name + ': ' + e.message));
       await new Promise((r) => setTimeout(r, 900));
       const h = await win.webContents.executeJavaScript('document.documentElement.scrollHeight');
-      win.setContentSize(1280, Math.min(Math.max(h, 600), 4000));
+      win.setContentSize(1280, process.env.AMM_SHOT_H ? Number(process.env.AMM_SHOT_H) : Math.min(Math.max(h, 600), 4000));
       await new Promise((r) => setTimeout(r, 500));
       console.log('shot: capturing', name);
       const img = await win.webContents.capturePage();

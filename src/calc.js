@@ -160,7 +160,7 @@
   function detect(raw) {
     const a = String(raw || '').trim();
     if (!a) return { chain: null, msg: '' };
-    if (/^0x[0-9a-fA-F]{40}$/.test(a)) return { chain: 'evm', msg: 'Ethereum-style address. Covers Ethereum, layer-2 networks like Base and Arbitrum, and Hyperliquid.' };
+    if (/^0x[0-9a-fA-F]{40}$/.test(a)) return { chain: 'evm', msg: 'Ethereum-style address. Covers Ethereum, layer-2 networks like Base and Arbitrum, Hyperliquid, Pendle, Lighter and Polymarket.' };
     if (/^bc1[02-9ac-hj-np-z]{11,71}$/i.test(a) || /^[13][1-9A-HJ-NP-Za-km-z]{25,33}$/.test(a)) return { chain: 'bitcoin', msg: 'Bitcoin address. The app reads its balance.' };
     if (/^t[13][1-9A-HJ-NP-Za-km-z]{33}$/.test(a)) return { chain: 'zcash', msg: 'Zcash transparent address. The app reads its balance.' };
     if (/^(zs1|u1)[0-9a-z]{20,}$/i.test(a)) return { chain: 'zcash-shielded', msg: 'Shielded Zcash address. Its balance is private by design, so type the ZEC amount below.' };

@@ -7,68 +7,110 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<main>
-<div id="alerts"></div>
-<div class="top">
-  <div>
-    <h1 id="title">Your money, in one place</h1>
-    <div class="rng" role="group" aria-label="Chart range"><button data-r="1M">1 month</button><button data-r="3M" class="on">3 months</button><button data-r="1Y">1 year</button></div>
-    <svg id="chart" role="img" aria-label="Net worth over time"></svg>
-    <p class="small muted" id="chartnote"></p>
-  </div>
-  <div>
-    <div class="slab"><div class="lab">Net worth</div><div class="big" id="total">…</div><div class="lab" id="asof"></div></div>
-    <div class="kpis" id="kpis"></div>
-  </div>
+<div class="app">
+  <aside class="side">
+    <div class="logo"><i>$</i>All My Money</div>
+    <nav class="nav" aria-label="Pages">
+      <button data-view="overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 12l9-8 9 8M5 10v10h14V10"/></svg>Overview</button>
+      <button data-view="accounts"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18M7 15h4"/></svg>Accounts<span class="badge" id="navbadge" hidden></span></button>
+      <button data-view="holdings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 19V9M10 19V5M16 19v-7M22 19H2"/></svg>Holdings</button>
+      <button data-view="risk"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 17l5-6 4 3 8-9"/><path d="M15 5h5v5"/></svg>Risk</button>
+    </nav>
+    <div class="sidefoot"><div id="sidehealth"></div><footer id="foot" aria-live="polite"></footer></div>
+  </aside>
+
+  <main class="main">
+    <header class="pagehead">
+      <h1 id="ptitle">Overview</h1>
+      <div class="headacts">
+        <button class="btn" id="syncAll"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M20 11a8 8 0 10-2.3 5.7M20 5v6h-6"/></svg><span>Sync</span></button>
+        <button class="btn pri" id="addBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add account</button>
+        <span class="vr" aria-hidden="true"></span>
+        <button class="iconbtn cog" id="cogBtn" aria-label="Settings" title="Settings (Ctrl+,)" aria-haspopup="dialog"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 00-.1-1.2l2-1.6-2-3.4-2.4.9a7 7 0 00-2-1.2L14 3h-4l-.5 2.5a7 7 0 00-2 1.2l-2.4-.9-2 3.4 2 1.6a7 7 0 000 2.4l-2 1.6 2 3.4 2.4-.9a7 7 0 002 1.2L10 21h4l.5-2.5a7 7 0 002-1.2l2.4.9 2-3.4-2-1.6c.1-.4.1-.8.1-1.2z"/></svg></button>
+      </div>
+    </header>
+    <div id="alerts"></div>
+
+    <!-- OVERVIEW -->
+    <section class="view" id="v-overview">
+      <div id="ovEmpty" hidden></div>
+      <div id="ovMain">
+        <div class="card pad">
+          <div class="hero">
+            <div>
+              <div class="lab">Net worth <span id="heroChip"></span></div>
+              <div class="big num" id="total"><span class="skel" style="width:280px;height:44px"></span></div>
+              <div class="delta num" id="heroDelta"></div>
+            </div>
+            <div class="seg" role="group" aria-label="Chart range" id="range"><button data-r="1W">1W</button><button data-r="1M">1M</button><button data-r="3M" class="on">3M</button><button data-r="YTD">YTD</button><button data-r="1Y">1Y</button><button data-r="All">All</button></div>
+          </div>
+          <div class="chartwrap"><svg id="chart" role="img" aria-label="Net worth over time"></svg><div class="tip" id="tip" hidden></div></div>
+          <div class="legendline" id="chartLegend"></div>
+          <div class="kpis num" id="kpis"></div>
+        </div>
+        <div class="grid2">
+          <div class="card pad">
+            <div class="cardhead"><h2 class="h2">Where it sits</h2><span class="cap num" id="assetsTotal"></span></div>
+            <div class="stack" id="stack"></div>
+            <div class="alloc num" id="alloc"></div>
+            <div class="owed num" id="owed"></div>
+          </div>
+          <div class="card pad">
+            <div class="cardhead"><h2 class="h2">Largest holdings</h2><button class="linkbtn" data-view="holdings">See all</button></div>
+            <ul class="list hold num" id="topHold"></ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ACCOUNTS -->
+    <section class="view" id="v-accounts">
+      <div class="card" id="accCard"></div>
+      <p class="cap foot-note" id="accNote"></p>
+    </section>
+
+    <!-- HOLDINGS -->
+    <section class="view" id="v-holdings">
+      <div class="filters"><div class="seg" role="group" aria-label="Show" id="hfilter"><button data-f="all" class="on">All</button><button data-f="sec">Stocks and funds</button><button data-f="crypto">Crypto</button></div><span class="cap" id="pxnote"></span></div>
+      <div class="card tablecard">
+        <table class="num">
+          <thead><tr><th>Holding</th><th>Held in</th><th class="r">Amount</th><th class="r">Price</th><th class="r">Today</th><th class="r">Value</th><th class="sharecol">Share of net worth</th><th class="actcol"><span class="vh">Actions</span></th></tr></thead>
+          <tbody id="holdTable"></tbody>
+        </table>
+      </div>
+      <p class="cap foot-note" id="srcnote"></p>
+      <div id="unpriced"></div>
+    </section>
+
+    <!-- RISK -->
+    <section class="view" id="v-risk">
+      <div id="riskBody"></div>
+    </section>
+  </main>
 </div>
 
-<section>
-  <div class="head"><h2>Accounts and wallets</h2><div class="acts0"><button id="syncAll">Sync now</button><button class="pri" id="addBtn">Add account</button></div></div>
-  <div id="form" hidden>
-    <h3 id="fTitle">What are you adding?</h3>
-    <div class="chips" id="fTypes" role="group" aria-label="Kind of account"></div>
+<!-- ADD ACCOUNT -->
+<div class="scrim" id="dlg" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="fTitle">
+    <div class="dhead"><h2 id="fTitle">Add an account</h2><button class="iconbtn" id="fClose" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div class="cap" id="fSub">Balances are read only. Nothing in this app can move money.</div>
+    <div class="tiles" id="fTypes" role="group" aria-label="Kind of account"></div>
     <div id="fBody"></div>
-    <div class="acts"><span id="fBtns"></span><button id="fCancel">Cancel</button><span id="fMsg" class="small" role="status"></span></div>
+    <div class="dfoot"><span id="fMsg" class="cap" role="status"></span><button class="btn ghost" id="fCancel">Cancel</button><span id="fBtns"></span></div>
   </div>
-  <div class="scroll"><table id="srcTable"><thead><tr><th>Account</th><th>Counts as</th><th class="n">Value</th><th>Status</th><th></th></tr></thead><tbody id="srcs"></tbody></table></div>
-</section>
-
-<section>
-  <div class="cols">
-    <div><h2>Where it sits</h2><div id="kinds"></div></div>
-    <div>
-      <h2>Stocks and funds</h2>
-      <div class="scroll"><table><thead><tr><th>Holding</th><th class="n">Shares</th><th class="n">Value</th></tr></thead><tbody id="secs"></tbody></table></div>
-      <p class="small muted" id="secnote"></p>
+</div>
+<!-- SETTINGS (opened from the cog at the top right of every page, or Ctrl+,) -->
+<div class="scrim" id="setdlg" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="setT">
+    <div class="shead">
+      <h2 id="setT">Settings</h2><span class="sp"></span>
+      <div class="seg" role="tablist" aria-label="Settings sections" id="setTabs"><button role="tab" data-st="general">General</button><button role="tab" data-st="keys">Connections</button><button role="tab" data-st="updates">Updates</button><button role="tab" data-st="about">About</button></div>
+      <button class="iconbtn" id="setClose" aria-label="Close settings" title="Close (Esc)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
+    <div class="sbody" id="setBody"></div>
   </div>
-</section>
-
-<section>
-  <h2>Crypto</h2>
-  <div class="scroll"><table><thead><tr><th>Token</th><th>Where</th><th class="n">Amount</th><th class="n">Price</th><th class="n">24h</th><th class="n">Value</th><th></th></tr></thead><tbody id="coins"></tbody></table></div>
-  <p class="small muted" id="pxnote"></p>
-  <div id="unpriced"></div>
-  <p class="small" id="hidden"></p>
-</section>
-
-<section id="settings">
-  <h2>Settings</h2>
-  <div class="setgrid" id="setgrid"></div>
-</section>
-
-<section>
-  <h2>How this stays current</h2>
-  <div class="note">
-    <p><b>Schwab</b> syncs through Schwab's own free API every 30 minutes while the app runs. Schwab ends each sign-in after 7 days, so the app asks you to sign in again about once a week. Your balances stay on screen in the meantime.</p>
-    <p><b>Banks and cards</b> sync through Plaid's free plan every few hours. When you first connect a bank, the app uses up to two years of transactions to estimate your past balances.</p>
-    <p><b>Crypto wallets</b> are read from public blockchain data every 20 minutes: Hyperliquid (spot, perps, staking and vaults), Ethereum and layer-2 networks, Solana (tokens and staked SOL), Bitcoin and Zcash. Prices come from CoinGecko.</p>
-    <p><b>History</b> is saved once a day while the app runs, including from the system tray. Before your first snapshot, the dashed line estimates the past from today's holdings at past prices. Change figures include money you add, so they track net worth rather than investment return.</p>
-    <p><b>Your keys and sign-ins</b> are stored only on this computer, encrypted by Windows for your user account.</p>
-  </div>
-</section>
-<footer id="foot" class="small muted" aria-live="polite"></footer>
-</main>
+</div>
+<div class="menu" id="menu" role="menu" hidden></div>
 <script src="../calc.js"></script>
 <script src="app.js"></script>
 </body>

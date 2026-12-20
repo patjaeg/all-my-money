@@ -788,13 +788,122 @@ test('the app clears the certificate-check override and never resends Schwab\u20
   assert.ok(!re.test('https://api.coingecko.com/api/v3/simple/price'));
 });
 
-test('the window shows the app version and update state at the bottom', () => {
+test('the window shows the app version and update state at the bottom of the side menu', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'index.html'), 'utf8');
   const js = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'app.js'), 'utf8');
-  assert.ok(/<footer id="foot"[^>]*>/.test(html) && html.indexOf('id="foot"') < html.indexOf('</main>'), 'footer inside the page');
+  const side = html.slice(html.indexOf('<aside class="side">'), html.indexOf('</aside>'));
+  assert.ok(/<footer id="foot"[^>]*>/.test(side), 'version inside the side menu, which never scrolls');
   assert.ok(/function render\(\) \{\n  if \(!S\) return;\n  alerts\(\);\n  footer\(\);/.test(js), 'drawn on every render');
   assert.ok(js.includes("'All My Money ' + esc(S.version || '')"), 'version is escaped');
-  assert.ok(js.includes('data-act="update-install">Restart to update'), 'a ready update can be installed from the footer');
+  assert.ok(js.includes('data-act="update-install"') && js.includes('Restart to update'), 'a ready update can be installed');
+});
+
+test('Settings opens from a cog at the top right of every page, not from the page itself', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'index.html'), 'utf8');
+  const head = html.slice(html.indexOf('<header class="pagehead">'), html.indexOf('</header>'));
+  assert.ok(/<button class="iconbtn cog" id="cogBtn" aria-label="Settings"/.test(head) && head.lastIndexOf('<button') === head.indexOf('id="cogBtn"') - '<button class="iconbtn cog" '.length, 'the cog is the last button in the page header');
+  assert.ok(html.includes('id="setdlg"') && html.includes('role="tablist"'), 'a Settings sheet with tabs');
+  assert.ok(!html.includes('id="v-settings"') && !html.includes('How this stays current</h2>'), 'no settings section in the page');
+});
+
+test('redraws keep open lists open: the renderer only rewrites a part when its HTML changed', () => {
+  const js = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'app.js'), 'utf8');
+  assert.ok(js.includes("const put = (el, html) => { if (el && drawn.get(el) !== html)"), 'write only on change');
+  assert.ok(!/\$\('#unpriced'\)\.innerHTML\s*=/.test(js) && !/<details/.test(js), 'the not-counted list is not a details element rebuilt closed');
+  assert.ok(/open\.has\('unp'\)/.test(js), 'its open state comes from memory');
+});
+
+test('the theme setting takes only system, light or dark', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
+  assert.ok(main.includes("if (!['system', 'light', 'dark'].includes(value)) return { ok: false };"));
+  assert.ok(/minWidth: 1100, minHeight: 720/.test(main));
+});
+
+test('reads Lighter trading accounts and pool shares by address, and skips a pool the address runs', async () => {
+  reset();
+  const A = '0x' + '7'.repeat(40);
+  on((u) => u === 'https://mainnet.zklighter.elliot.ai/api/v1/account?by=l1_address&value=' + A, { code: 200, accounts: [
+    { account_index: 501, total_asset_value: '1850.25', collateral: '1900', positions: [], shares: [{ public_pool_index: 281, shares_amount: 2500, entry_usdc: '800' }] },
+    { account_index: 502, total_asset_value: '0', collateral: '0', shares: [] },
+    { account_index: 900, total_asset_value: '50000', pool_info: { total_shares: 100000 }, shares: [] }] });
+  on((u) => u === 'https://mainnet.zklighter.elliot.ai/api/v1/account?by=index&value=281', { accounts: [{ account_index: 281, name: 'LLP', total_asset_value: '400000', pool_info: { total_shares: 1000000 } }] });
+  const h = await crypto.lighter(A);
+  assert.deepStrictEqual(h.map((x) => [x.key, x.usd]), [['lighter:acct:501', 1850.25], ['lighter:pool:281', 1000]]);
+  assert.ok(h.every((x) => x.usdRow && x.cg === null && x.chain === 'Lighter'));
+  assert.match(h[1].name, /^Lighter LLP \(0\.25% of the pool\)$/);
+  const S = [{ id: 'w', accounts: [{ cat: 'crypto', fromHoldings: true, holdings: h }] }];
+  assert.strictEqual(Calc.totals(S, {}, { hidden: [], include: [] }).total, 2850.25, 'the pool the address runs is not counted');
+});
+
+test('Lighter: an address that never used it is no rows, and an odd answer fails the read', async () => {
+  const A = '0x' + '7'.repeat(40);
+  reset();
+  on((u) => u.includes('by=l1_address'), { __status: 400, body: { code: 21100, message: 'account not found' } });
+  assert.deepStrictEqual(await crypto.lighter(A), []);
+  for (const body of [{}, { accounts: null }, '<html>down</html>', { accounts: [null] }, { accounts: [{ account_index: 'x', total_asset_value: '5' }] }, { accounts: [{ account_index: 1, total_asset_value: 'lots' }] }]) {
+    reset();
+    on((u) => u.includes('by=l1_address'), body);
+    await assert.rejects(crypto.lighter(A), undefined, JSON.stringify(body));
+  }
+  reset();
+  on((u) => u.includes('by=l1_address'), { accounts: [{ account_index: 1, total_asset_value: '5', shares: [{ public_pool_index: 9, shares_amount: 10 }] }] });
+  on((u) => u.includes('by=index'), { accounts: [{ account_index: 9, total_asset_value: '100', pool_info: { total_shares: 0 } }] });
+  await assert.rejects(crypto.lighter(A), undefined, 'a pool with no shares');
+  reset();
+  on((u) => u.includes('by=l1_address'), { __status: 500, body: { message: 'not found' } });
+  await assert.rejects(crypto.lighter(A), undefined, 'a server error is not "never used"');
+});
+
+test('reads Polymarket positions from the proxy wallet, open and ready to cash in', async () => {
+  reset();
+  const A = '0x' + '8'.repeat(40), P = '0x' + '9'.repeat(40);
+  on((u) => u === 'https://gamma-api.polymarket.com/public-profile?address=' + A, { proxyWallet: '0x' + '9'.repeat(40), name: 'x' });
+  on((u) => u === 'https://data-api.polymarket.com/v2/positions?user=' + P + '&status=OPEN&limit=500', { data: [
+    { asset: '111', condition_id: '0xabc', title: 'Will it rain in Atlanta on Jan 1?', outcome: 'Yes', current_size: 1000, current_price: 0.62, current_value: 620 },
+    { asset: '112', condition_id: '0xdef', title: 'Some market', outcome: 'No', current_size: 10, current_price: 0, current_value: 0 }], pagination: { next_cursor: 'c2' } });
+  on((u) => u === 'https://data-api.polymarket.com/v2/positions?user=' + P + '&status=OPEN&limit=500&cursor=c2', { data: [
+    { asset: '113', title: 'Visit www.claim-prize.example to claim', outcome: 'Yes', current_size: 100, current_price: 0.5, current_value: 50 }], pagination: { next_cursor: null } });
+  on((u) => u.includes('status=REDEEMABLE'), { data: [{ asset: '114', title: 'Resolved one', outcome: 'Yes', current_size: 640, current_price: 1, current_value: 640 }], pagination: { next_cursor: null } });
+  const h = await crypto.polymarket(A);
+  assert.deepStrictEqual(h.map((x) => [x.key, x.usd]), [['poly:111', 620], ['poly:113', 50], ['poly:114', 640]]);
+  assert.strictEqual(h[1].name, 'Polymarket: a market (Yes)', 'a lure in a title is not shown');
+  assert.match(h[2].name, /resolved, ready to cash in$/);
+  assert.ok(h.every((x) => x.usdRow && x.chain === 'Polymarket'));
+});
+
+test('Polymarket: no profile asks the address itself, and a position that does not add up fails the read', async () => {
+  const A = '0x' + '8'.repeat(40);
+  reset();
+  on((u) => u.includes('/public-profile'), { __status: 404, body: { error: 'profile not found' } });
+  on((u) => u.includes('/v2/positions?user=' + A), { data: [], pagination: { next_cursor: null } });
+  assert.deepStrictEqual(await crypto.polymarket(A), []);
+  assert.ok(calls.some((c) => c.url.includes('user=' + A + '&status=OPEN')));
+  for (const bad of [{ current_size: 100, current_price: 0.5, current_value: 5000 }, { current_size: 100, current_price: 3, current_value: 300 }, { current_size: 'x', current_price: 0.5, current_value: 1 }, null]) {
+    reset();
+    on((u) => u.includes('/public-profile'), { proxyWallet: A });
+    on((u) => u.includes('/v2/positions'), { data: [bad && { asset: '1', title: 't', ...bad }] });
+    await assert.rejects(crypto.polymarket(A), undefined, JSON.stringify(bad));
+  }
+  for (const body of [{}, '<html>down</html>', { data: 'oops' }]) {
+    reset();
+    on((u) => u.includes('/public-profile'), { proxyWallet: A });
+    on((u) => u.includes('/v2/positions'), body);
+    await assert.rejects(crypto.polymarket(A), undefined, JSON.stringify(body));
+  }
+  reset();
+  on((u) => u.includes('/public-profile'), { proxyWallet: 'not-an-address' });
+  await assert.rejects(crypto.polymarket(A));
+});
+
+test('the allowlist lets Lighter and Polymarket read and nothing else', () => {
+  const { check } = require('../src/net');
+  assert.strictEqual(check('https://mainnet.zklighter.elliot.ai/api/v1/account?by=index&value=1', 'GET'), '');
+  assert.notStrictEqual(check('https://mainnet.zklighter.elliot.ai/api/v1/sendTx', 'POST'), '');
+  assert.notStrictEqual(check('https://mainnet.zklighter.elliot.ai/api/v1/account', 'POST'), '');
+  assert.strictEqual(check('https://gamma-api.polymarket.com/public-profile?address=0x' + '1'.repeat(40), 'GET'), '');
+  assert.strictEqual(check('https://data-api.polymarket.com/v2/positions?user=0x' + '1'.repeat(40), 'GET'), '');
+  assert.notStrictEqual(check('https://clob.polymarket.com/order', 'POST'), '');
+  assert.notStrictEqual(check('https://data-api.polymarket.com/trades', 'GET'), '');
 });
 
 test('update-keys.json holds only Ed25519 public keys', () => {

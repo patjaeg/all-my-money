@@ -49,6 +49,11 @@ const RULES = [
   { host: /^(ethereum|arbitrum-one|base|optimism|polygon-bor|avalanche-c-chain|bsc)-rpc\.publicnode\.com$/, allow: [['POST', /^\/?$/]], rpc: ['eth_getBalance', 'eth_call'], callCheck: rpcCallOk },
   // Pendle: a read-only list of the address's positions and their dollar values, and the held markets' details.
   { host: 'api-v2.pendle.finance', allow: [['GET', /^\/core\/v1\/dashboard\/positions\/database\/0x[0-9a-f]{40}$/], ['GET', /^\/core\/v1\/markets\/all$/]] },
+  // Lighter: the public account read, by address or by account number. Its trading endpoints are not listed.
+  { host: 'mainnet.zklighter.elliot.ai', allow: [['GET', /^\/api\/v1\/account$/]] },
+  // Polymarket: the public profile (to find the proxy wallet that holds positions) and the public positions list.
+  { host: 'gamma-api.polymarket.com', allow: [['GET', /^\/public-profile$/]] },
+  { host: 'data-api.polymarket.com', allow: [['GET', /^\/v2\/positions$/]] },
   { host: 'api.g.alchemy.com', allow: [['POST', /^\/data\/v1\/[A-Za-z0-9_-]{1,100}\/assets\/tokens\/by-address$/]] },
   { host: 'api.mainnet-beta.solana.com', allow: [['POST', /^\/?$/]], rpc: ['getBalance', 'getTokenAccountsByOwner', 'getProgramAccounts'] },
   { host: 'lite-api.jup.ag', allow: [['GET', /^\/tokens\/v2\/search$/]] },

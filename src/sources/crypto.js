@@ -448,6 +448,106 @@ async function pendle(addr) {
   });
 }
 
+/* ---------- Lighter ---------- */
+// Lighter's public account API, read by the wallet's address: each trading account's value (Lighter's own
+// total_asset_value, which is collateral plus open profit or loss) and each pool share the account holds, valued at
+// the pool's value per share. A pool that the address runs itself is skipped, since its value is other people's
+// money; the address's own shares in it still count. If an answer isn't what Lighter normally sends, the read
+// fails and the last values are kept.
+const LIGHTER = 'https://mainnet.zklighter.elliot.ai/api/v1/account';
+const LIGHTER_MAX_POOLS = 10;
+const dec = (v) => { if (v == null || v === '') return null; const n = Number(v); return Number.isFinite(n) ? n : NaN; };
+async function lighterAccounts(by, value) {
+  let r;
+  try { r = await req(`${LIGHTER}?by=${by}&value=${encodeURIComponent(value)}`); } catch (e) {
+    // Lighter answers 400 or 404 with "not found" for an address that has never used it.
+    if ((e.status === 400 || e.status === 404) && /not\s*found/i.test(String(e.message))) return [];
+    throw e;
+  }
+  if (!r || typeof r !== 'object' || !Array.isArray(r.accounts)) throw new Error('Lighter sent something other than an account list');
+  return r.accounts;
+}
+async function lighter(addr) {
+  const accounts = await lighterAccounts('l1_address', addr);
+  const out = [], pools = new Map();
+  for (const a of accounts) {
+    if (!a || typeof a !== 'object') throw new Error('Lighter sent something other than an account list');
+    const idx = Number(a.account_index ?? a.index);
+    if (!Number.isSafeInteger(idx) || idx < 0) throw new Error('Lighter sent an account with no number');
+    for (const s of Array.isArray(a.shares) ? a.shares : []) {
+      const p = Number(s && s.public_pool_index), n = Number(s && s.shares_amount);
+      if (!Number.isSafeInteger(p) || p < 0 || !(n >= 0)) throw new Error('Lighter sent a pool share it couldn\u2019t read');
+      if (n > 0) pools.set(p, (pools.get(p) || 0) + n);
+    }
+    const isPool = a.pool_info && Number(a.pool_info.total_shares) > 0;
+    if (isPool) continue;
+    const v = dec(a.total_asset_value ?? a.collateral);
+    if (v === null) continue;
+    if (Number.isNaN(v)) throw new Error('Lighter sent an account value it couldn\u2019t read');
+    if (Math.abs(v) < 0.01) continue;
+    out.push({ kind: 'crypto', sym: 'LIGHTER', name: 'Lighter trading account' + (accounts.length > 1 ? ' ' + idx : ''), qty: null, price: null, usd: v,
+      chain: 'Lighter', cg: null, key: 'lighter:acct:' + idx, usdRow: true, pv: 2 });
+  }
+  if (pools.size > LIGHTER_MAX_POOLS) throw new Error('Lighter listed more pools than the app reads');
+  for (const [p, n] of pools) {
+    const [pool] = await lighterAccounts('index', String(p));
+    const total = Number(pool && pool.pool_info && pool.pool_info.total_shares), tav = dec(pool && pool.total_asset_value);
+    if (!pool || Number(pool.account_index ?? pool.index) !== p || !(total > 0) || tav == null || Number.isNaN(tav)) throw new Error('Lighter sent a pool it couldn\u2019t read');
+    const nm = clean(String(pool.name || '').slice(0, 40), '') || 'pool ' + p;
+    out.push({ kind: 'crypto', sym: 'LIGHTER-POOL', name: 'Lighter ' + nm + ' (' + (n / total * 100 < 0.01 ? '<0.01' : (n / total * 100).toFixed(2)) + '% of the pool)', qty: null, price: null,
+      usd: Math.max(0, n / total * tav), chain: 'Lighter', cg: null, key: 'lighter:pool:' + p, usdRow: true, pv: 2 });
+  }
+  return out;
+}
+
+/* ---------- Polymarket ---------- */
+// Polymarket keeps a person's positions in a proxy wallet on Polygon, not in the address they sign with. Its
+// public profile lookup gives that proxy for the address; if the address has no profile, the address itself is
+// asked. Then its public data API lists the open positions and the resolved ones not yet cashed in, each with
+// Polymarket's own value in US dollars. A row counts only if its price is between 0 and 1 and the value matches
+// shares times price, so an answer that doesn't add up fails the read and the last values are kept.
+const POLY_PROFILE = 'https://gamma-api.polymarket.com/public-profile';
+const POLY_POSITIONS = 'https://data-api.polymarket.com/v2/positions';
+async function polymarketProxy(addr) {
+  let p;
+  try { p = await req(`${POLY_PROFILE}?address=${addr.toLowerCase()}`); } catch (e) {
+    if (e.status === 404) return addr.toLowerCase();
+    throw e;
+  }
+  const w = String((p && (p.proxyWallet || p.proxy_wallet)) || '').toLowerCase();
+  if (!w) return addr.toLowerCase();
+  if (!/^0x[0-9a-f]{40}$/.test(w)) throw new Error('Polymarket sent a wallet address it couldn\u2019t read');
+  return w;
+}
+async function polymarket(addr) {
+  const user = await polymarketProxy(addr);
+  const out = [];
+  for (const status of ['OPEN', 'REDEEMABLE']) {
+    let cursor = '';
+    for (let page = 0; ; page++) {
+      if (page >= 5) throw new Error('Polymarket listed more positions than the app reads');
+      const r = await req(`${POLY_POSITIONS}?user=${user}&status=${status}&limit=500${cursor ? '&cursor=' + encodeURIComponent(cursor) : ''}`);
+      const list = Array.isArray(r) ? r : r && Array.isArray(r.data) ? r.data : r && r.data === null ? [] : null;
+      if (!list) throw new Error('Polymarket sent something other than a positions list');
+      for (const x of list) {
+        if (!x || typeof x !== 'object') throw new Error('Polymarket sent something other than a positions list');
+        const size = dec(x.current_size ?? x.size), price = dec(x.current_price ?? x.curPrice), value = dec(x.current_value ?? x.currentValue);
+        if ([size, price, value].some((v) => v == null || Number.isNaN(v))) throw new Error('Polymarket sent a position it couldn\u2019t read');
+        if (price < 0 || price > 1 || size < 0 || value < 0 || Math.abs(value - size * price) > Math.max(0.05, value * 0.02)) throw new Error('Polymarket sent a position whose value doesn\u2019t add up');
+        if (value < 0.01) continue;
+        const id = String(x.asset ?? x.token_id ?? x.asset_id ?? ((x.condition_id ?? x.conditionId ?? '') + ':' + (x.outcome_index ?? x.outcomeIndex ?? x.outcome ?? '')));
+        if (!/^[0-9A-Za-z:x]{1,100}$/.test(id)) throw new Error('Polymarket sent a position it couldn\u2019t read');
+        const title = clean(String(x.title || '').slice(0, 60), 'a market') || 'a market', outcome = clean(String(x.outcome || '').slice(0, 20), '');
+        out.push({ kind: 'crypto', sym: 'POLYMARKET', name: 'Polymarket: ' + title + (outcome ? ' (' + outcome + ')' : '') + (status === 'REDEEMABLE' ? ', resolved, ready to cash in' : ''),
+          qty: null, price: null, usd: value, chain: 'Polymarket', cg: null, key: 'poly:' + id, usdRow: true, pv: 2 });
+      }
+      cursor = r && r.pagination && r.pagination.next_cursor;
+      if (!cursor || !list.length) break;
+    }
+  }
+  return out;
+}
+
 // Reads one wallet. Returns { holdings, warn }.
 async function readWallet(src, opts = {}) {
   const addr = String(src.addr || '').trim();
@@ -465,6 +565,8 @@ async function readWallet(src, opts = {}) {
         }),
         hyperliquid(addr).then((h) => ({ holdings: [...h], warn: h.warn || [], failed: h.failed || [] })).catch((e) => ({ holdings: [], warn: ['Hyperliquid'], failed: ['hl:'], why: { Hyperliquid: reason(e) } })),
         pendle(addr).then((h) => ({ holdings: h, warn: [] })).catch((e) => ({ holdings: [], warn: ['Pendle'], failed: ['pendle:'], why: { Pendle: reason(e) } })),
+        lighter(addr).then((h) => ({ holdings: h, warn: [] })).catch((e) => ({ holdings: [], warn: ['Lighter'], failed: ['lighter:'], why: { Lighter: reason(e) } })),
+        polymarket(addr).then((h) => ({ holdings: h, warn: [] })).catch((e) => ({ holdings: [], warn: ['Polymarket'], failed: ['poly:'], why: { Polymarket: reason(e) } })),
         opts.alchemyKey ? Promise.resolve({ holdings: [], warn: [] }) : hyperEvmNative(addr).then((h) => ({ holdings: h, warn: [] })).catch((e) => ({ holdings: [], warn: ['HyperEVM'], failed: ['hyperevm:'], why: { HyperEVM: reason(e) } }))
       ];
       const parts = await Promise.all(tasks);
@@ -482,4 +584,4 @@ async function readWallet(src, opts = {}) {
   }
 }
 
-module.exports = { clean, readWallet, pendle, hyperliquid, hlSpotPrices, hlPortfolioValue, solana, evmBlockscout, evmNoKey, evmRpcChain, evmAlchemy, bitcoin, zcash, fromUnits, looksFake };
+module.exports = { clean, readWallet, pendle, lighter, polymarket, hyperliquid, hlSpotPrices, hlPortfolioValue, solana, evmBlockscout, evmNoKey, evmRpcChain, evmAlchemy, bitcoin, zcash, fromUnits, looksFake };
