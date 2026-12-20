@@ -99,7 +99,7 @@ test('counts staking, vaults, other perp exchanges and non-USDC pairs; asks with
 // airdropped token, HYPE both delegated and undelegated in staking, one vault, and Hyperliquid's own total.
 test('a typical Hyperliquid account counts each dollar once and the airdrop as $0', async () => {
   reset();
-  const meta = [{ tokens: [{ name: 'USDC', index: 0 }, { name: 'HYPE', index: 150 }, { name: 'UBTC', index: 197 }, { name: 'UZEC', index: 260 }, { name: 'MAX', index: 500 }],
+  const meta = [{ tokens: [{ name: 'USDC', index: 0 }, { name: 'HYPE', index: 150 }, { name: 'UBTC', index: 197, tokenId: '0x8f254b963e8468305d409b33aa137c67' }, { name: 'UZEC', index: 260, tokenId: '0x1c994ad3381d31c86c8c2d74ed89a365' }, { name: 'MAX', index: 500, tokenId: '0x' + 'ab'.repeat(16) }],
     universe: [{ name: '@107', tokens: [150, 0] }, { name: '@142', tokens: [197, 0] }, { name: '@200', tokens: [260, 0] }, { name: '@300', tokens: [500, 0] }] },
     [{ midPx: '50.0', dayNtlVlm: '90000000' }, { midPx: '100000', dayNtlVlm: '5000000' }, { midPx: '400', dayNtlVlm: '800000' }, { midPx: '0.004', dayNtlVlm: '1200' }]];
   on((u, b) => b.type === 'userAbstraction', null);
@@ -617,20 +617,38 @@ test('Hyperliquid prices are matched to their market by name, not position', () 
   assert.strictEqual(px.MAX, 0.004);
 });
 
-test('Hyperliquid tokens count at the real price even when Hyperliquid quotes them differently', () => {
-  const h = [
-    { kind: 'crypto', sym: 'HYPE', qty: 100, price: 60, usd: 6000, cg: 'hyperliquid', pv: 2, key: 'hl:spot:HYPE', hlNative: true },
-    { kind: 'crypto', sym: 'HYPE', qty: 50, price: 60, usd: 3000, cg: 'hyperliquid', pv: 2, key: 'hl:staked', hlNative: true },
-    { kind: 'crypto', sym: 'UZEC', qty: 8, price: 400, usd: 3200, cg: 'zcash', pv: 2, key: 'hl:spot:UZEC', hlNative: true },
-    // The same check still catches a look-alike elsewhere.
-    { kind: 'crypto', sym: 'USDC', qty: 1000, price: 0.01, usd: 10, cg: 'usd-coin', pv: 2, key: 'Base:0xabc' }
-  ];
+test('Hyperliquid tokens count only when pinned by index and name; a look-alike counts $0', async () => {
+  reset();
+  const meta = [{ tokens: [{ name: 'USDC', index: 0 }, { name: 'HYPE', index: 150 }, { name: 'LINK', index: 901 }, { name: 'HYPE2', index: 902 }, { name: 'UBTC', index: 903, tokenId: '0x' + '12'.repeat(16) }],
+    universe: [{ name: '@107', tokens: [150, 0] }, { name: '@901', tokens: [901, 0] }, { name: '@902', tokens: [902, 0] }] },
+    [{ coin: '@107', midPx: '30', dayNtlVlm: '9e7' }, { coin: '@901', midPx: '20', dayNtlVlm: '5e6' }, { coin: '@902', midPx: '30', dayNtlVlm: '5e6' }]];
+  on((u, b) => b.type === 'userAbstraction', null);
+  on((u, b) => b.type === 'spotClearinghouseState', { balances: [
+    { coin: 'USDC', token: 0, total: '100' }, { coin: 'HYPE', token: 150, total: '10' },
+    // Anyone can deploy a token called LINK on Hyperliquid; its index isn't the pinned one.
+    { coin: 'LINK', token: 901, total: '1000' },
+    // A pinned name under another index is not the real coin either.
+    { coin: 'HYPE', token: 902, total: '1000' },
+    // Unit's coins are pinned by token ID: a UBTC with another ID is not bitcoin.
+    { coin: 'UBTC', token: 903, total: '1' }] });
+  on((u, b) => b.type === 'clearinghouseState', { marginSummary: { accountValue: '0' }, assetPositions: [] });
+  on((u, b) => b.type === 'spotMetaAndAssetCtxs', meta);
+  on((u, b) => b.type === 'delegatorSummary', { delegated: '5', undelegated: '0', totalPendingWithdrawal: '0' });
+  on((u, b) => b.type === 'userVaultEquities', []);
+  on((u, b) => b.type === 'borrowLendUserState', { tokenToState: [] });
+  on((u, b) => b.type === 'portfolio', null);
+  on((u, b) => b.type === 'perpDexs', [null]);
+  const h = await crypto.hyperliquid('0x' + '7'.repeat(40));
   const S = [{ id: 'w', accounts: [{ cat: 'crypto', fromHoldings: true, holdings: h }] }];
-  const px = { hyperliquid: 30, zcash: 400, 'usd-coin': 1 };
-  const view = { hidden: [], include: [], px, liq: { hyperliquid: { vol: 2e8, mcap: 1e10 }, zcash: { vol: 9e7, mcap: 6e9 } } };
-  const t = Calc.totals(S, px, view);
-  assert.strictEqual(t.total, 150 * 30 + 8 * 400, 'HYPE (spot and staked) and UZEC count at CoinGecko prices: ' + t.total);
-  assert.deepStrictEqual(Calc.unpricedHoldings(S, px, view).map((u) => u.key), ['Base:0xabc']);
+  const px = { hyperliquid: 30, chainlink: 20, bitcoin: 100000, 'usd-coin': 1 };
+  const view = { hidden: [], include: [], px, liq: { hyperliquid: { vol: 2e8, mcap: 1e10 }, chainlink: { vol: 5e8, mcap: 1e10 } } };
+  assert.strictEqual(Calc.totals(S, px, view).total, 100 + 10 * 30 + 5 * 30, 'USDC, HYPE spot and staked HYPE only');
+  assert.deepStrictEqual(Calc.unpricedHoldings(S, px, view).map((u) => u.sym).sort(), ['HYPE', 'LINK', 'UBTC'], 'the fake LINK, the second HYPE and the unpinned UBTC count $0');
+  // The look-alike check still runs on pinned tokens.
+  const off = h.map((r) => (r.key === 'hl:spot:HYPE' && r.cg ? { ...r, price: 3 } : r));
+  assert.ok(Calc.unpricedHoldings([{ id: 'w', accounts: [{ cat: 'crypto', fromHoldings: true, holdings: off }] }], px, view).some((u) => /copy/.test(u.reason)));
+  // A Hyperliquid row saved by 1.1.0 (priced by ticker) counts $0 until it is read again.
+  assert.strictEqual(Calc.counts({ kind: 'crypto', sym: 'LINK', qty: 1, cg: 'chainlink', pv: 2, key: 'hl:spot:LINK' }, view), false);
 });
 
 test('without a key, a network whose explorer fails is read from its public RPC node', async () => {

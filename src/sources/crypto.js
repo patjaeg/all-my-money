@@ -2,7 +2,7 @@
 // that widens coverage of Ethereum layer-2 networks.
 const { req } = require('../net');
 const { cgFor, detect } = require('../calc');
-const { EVM, DECIMALS, SYMBOL, evmId, solId, nativeId } = require('../tokens');
+const { EVM, DECIMALS, SYMBOL, evmId, solId, nativeId, hlId } = require('../tokens');
 
 const ALCHEMY_NETWORKS = [
   ['eth-mainnet', 'Ethereum'], ['base-mainnet', 'Base'], ['arb-mainnet', 'Arbitrum'], ['opt-mainnet', 'Optimism'],
@@ -219,11 +219,13 @@ async function hyperliquid(addr) {
   ]);
   const px = hlSpotPrices(meta);
   const tokenName = {};
-  if (Array.isArray(meta) && meta[0]) for (const t of meta[0].tokens || []) tokenName[t.index] = t.name;
-  // Hyperliquid's own spot tokens have unique names there, so a listed name is the real coin (hlNative).
-  const coinRow = (sym, name, qty, chain, key) => row(sym, name, qty, px[sym] ?? null, chain, { key, hlNative: true });
+  const tokenIdOf = {};
+  if (Array.isArray(meta) && meta[0]) for (const t of meta[0].tokens || []) { tokenName[t.index] = t.name; tokenIdOf[t.index] = t.tokenId; }
+  // A Hyperliquid token is priced as a real coin only when its index and name are pinned in tokens.js (hlId);
+  // pv 3 marks rows priced that way (see calc.pricing for older rows).
+  const coinRow = (sym, name, qty, chain, key, index) => row(sym, name, qty, px[sym] ?? null, chain, { key, cg: hlId(index, sym, tokenIdOf[index]), pv: 3 });
   // Only tokens with a reliable price count, here and in the app's total (see Calc.pricing); MAX-style airdrops don't.
-  const sum = (rows) => rows.reduce((t, h) => t + (h.usdRow || cgFor(h.sym) ? h.usd || 0 : 0), 0);
+  const sum = (rows) => rows.reduce((t, h) => t + (h.usdRow || h.cg ? h.usd || 0 : 0), 0);
   const official = portfolio === NONE ? null : hlPortfolioValue(portfolio);
   const near = (a, b) => Math.abs(a - b) <= Math.max(5, 0.02 * Math.abs(b));
 
@@ -231,7 +233,7 @@ async function hyperliquid(addr) {
   const spotRows = [];
   for (const b of (spot && spot.balances) || []) {
     const qty = num(b.total);
-    if (qty) spotRows.push(coinRow(b.coin, b.coin, qty, 'Hyperliquid', 'hl:spot:' + b.coin));
+    if (qty) spotRows.push(coinRow(b.coin, b.coin, qty, 'Hyperliquid', 'hl:spot:' + b.coin, b.token));
   }
 
   // Perps: the main exchange plus builder-deployed (HIP-3) exchanges. A standard account's perps value is
@@ -258,7 +260,7 @@ async function hyperliquid(addr) {
   for (const [tok, st] of (earn && earn !== NONE && earn.tokenToState) || []) {
     const sym = tokenName[tok] || 'Token ' + tok;
     const supplied = num(st && st.supply && st.supply.value);
-    if (supplied) earnRows.push(row(sym, sym + ' in Hyperliquid Earn', supplied, px[sym] ?? null, 'Hyperliquid Earn', { key: 'hl:earn:' + sym, hlNative: true }));
+    if (supplied) earnRows.push(row(sym, sym + ' in Hyperliquid Earn', supplied, px[sym] ?? null, 'Hyperliquid Earn', { key: 'hl:earn:' + sym, cg: hlId(Number(tok), sym, tokenIdOf[tok]), pv: 3 }));
   }
 
   // Staked HYPE is held apart from the trading account.
@@ -266,7 +268,7 @@ async function hyperliquid(addr) {
   const stakeRows = [];
   if (stake && stake !== NONE) {
     const staked = num(stake.delegated) + num(stake.undelegated) + num(stake.totalPendingWithdrawal);
-    if (staked) stakeRows.push(row('HYPE', 'Staked HYPE', staked, px.HYPE ?? null, 'Hyperliquid staking', { key: 'hl:staked', cg: 'hyperliquid', hlNative: true }));
+    if (staked) stakeRows.push(row('HYPE', 'Staked HYPE', staked, px.HYPE ?? null, 'Hyperliquid staking', { key: 'hl:staked', cg: 'hyperliquid', pv: 3 }));
   }
 
   // Pick the reading that fits Hyperliquid's own account total, if it gave one. Its total covers spot, perps and

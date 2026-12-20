@@ -26,9 +26,10 @@ const { EVM } = require('./tokens');
 const LISTED = new Set(Object.values(EVM).flatMap((m) => Object.keys(m)));
 // eth_call is allowed only as balanceOf(an address) on a listed token contract.
 function rpcCallOk(c) {
-  if (c.method === 'eth_getBalance') return Array.isArray(c.params) && /^0x[0-9a-fA-F]{40}$/.test(String(c.params[0])) && c.params[1] === 'latest';
-  const p = Array.isArray(c.params) && c.params[0];
-  return !!p && c.params[1] === 'latest' && Object.keys(p).sort().join() === 'data,to' && LISTED.has(String(p.to)) && /^0x70a08231000000000000000000000000[0-9a-f]{40}$/.test(String(p.data));
+  if (!Array.isArray(c.params) || c.params.length !== 2 || c.params[1] !== 'latest') return false;
+  if (c.method === 'eth_getBalance') return /^0x[0-9a-fA-F]{40}$/.test(String(c.params[0]));
+  const p = c.params[0];
+  return !!p && typeof p === 'object' && Object.keys(p).sort().join() === 'data,to' && LISTED.has(String(p.to)) && /^0x70a08231000000000000000000000000[0-9a-f]{40}$/.test(String(p.data));
 }
 const RULES = [
   // Schwab: sign-in tokens, account balances and positions, account nicknames. No orders, no transfers.

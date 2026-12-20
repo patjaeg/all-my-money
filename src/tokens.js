@@ -53,6 +53,19 @@ const DECIMALS = {
 // Display tickers for the listed contracts (the RPC read has no token names).
 const SYMBOL = { 'usd-coin': 'USDC', tether: 'USDT', dai: 'DAI', ethereum: 'WETH', bitcoin: 'WBTC', 'wrapped-steth': 'wstETH', 'staked-ether': 'stETH', 'ethena-usde': 'USDe', pendle: 'PENDLE', arbitrum: 'ARB', optimism: 'OP' };
 
+// Hyperliquid spot tokens that count, each pinned by name plus Hyperliquid's token index or its 128-bit token ID.
+// Anyone can deploy a Hyperliquid token called "LINK"; it would have another index and ID, so it counts $0.
+// USDC and HYPE: Hyperliquid's own tokens, indexes 0 and 150. Unit's bridged coins: token IDs from Unit's own
+// token-metadata page (docs.hyperunit.xyz).
+const HL = [
+  { name: 'USDC', index: 0, cg: 'usd-coin' },
+  { name: 'HYPE', index: 150, cg: 'hyperliquid' },
+  { name: 'UBTC', tokenId: '0x8f254b963e8468305d409b33aa137c67', cg: 'bitcoin' },
+  { name: 'UETH', tokenId: '0xe1edd30daaf5caac3fe63569e24748da', cg: 'ethereum' },
+  { name: 'USOL', tokenId: '0x49b67c39f5566535de22b29b0e51e685', cg: 'solana' },
+  { name: 'UZEC', tokenId: '0x1c994ad3381d31c86c8c2d74ed89a365', cg: 'zcash' }
+];
+
 // Solana token mints -> CoinGecko id.
 const SOLANA = {
   EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: 'usd-coin',
@@ -67,5 +80,11 @@ const NATIVE = { ETH: 'ethereum', POL: 'polygon-ecosystem-token', BNB: 'binancec
 const evmId = (chain, contract) => ((EVM[chain] || {})[String(contract || '').toLowerCase()]) || null;
 const solId = (mint) => (Object.prototype.hasOwnProperty.call(SOLANA, mint) ? SOLANA[mint] : null);
 const nativeId = (sym) => NATIVE[String(sym || '').toUpperCase()] || null;
+// The CoinGecko id for a Hyperliquid spot token, or null. Name and (index or token ID) must both match.
+const hlId = (index, name, tokenId) => {
+  const id = String(tokenId || '').toLowerCase();
+  const e = HL.find((x) => x.name === name && ((x.index != null && x.index === index) || (x.tokenId && x.tokenId === id)));
+  return e ? e.cg : null;
+};
 
-module.exports = { EVM, DECIMALS, SYMBOL, SOLANA, NATIVE, evmId, solId, nativeId };
+module.exports = { EVM, DECIMALS, SYMBOL, HL, SOLANA, NATIVE, evmId, solId, nativeId, hlId };
