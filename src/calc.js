@@ -32,8 +32,10 @@
   const holdKey = (h) => String(h.key || ('sym:' + String(h.sym || '').toUpperCase()));
   function pricing(h, v) {
     v = view(v);
-    if (h.kind !== 'crypto' || h.usdRow || h.qty == null) return { counts: true }; // qty null: a dollar amount, not a token
     const included = v.include.includes(holdKey(h));
+    // A dollar row its reader marked as not counted (a Pendle market that isn't active or is thinly traded).
+    if (h.kind === 'crypto' && h.notCounted) return { counts: included, included, reason: String(h.notCounted) };
+    if (h.kind !== 'crypto' || h.usdRow || h.qty == null) return { counts: true }; // qty null: a dollar amount, not a token
     // A wallet reader sets h.cg itself, only for a network's own coin or a contract on the list in tokens.js, so a
     // token that copies a known ticker gets null. Rows built without it (typed in, older data) fall back to the ticker.
     // Wallet rows saved by an older version (no pv) had cg set by ticker. Until the next good read replaces them,

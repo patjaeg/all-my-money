@@ -397,27 +397,55 @@ async function zcash(addr) {
 // Pendle's own positions API: every PT, YT and LP position the address holds, on every network Pendle runs on,
 // each with its value in US dollars as Pendle reports it. Shown as dollar rows (like a Hyperliquid vault), so the
 // PT token that may also show in the wallet list stays at $0 there and nothing is counted twice.
+// Anyone can create a Pendle market and send its tokens to anyone, so a position counts only when Pendle lists
+// its market as active with at least PENDLE_MIN_LIQUIDITY of liquidity; otherwise it is $0 with a reason (Pat
+// can still count it by hand). If either answer isn't what Pendle normally sends, the read fails and the last
+// values are kept.
 const PENDLE_CHAINS = { 1: 'Ethereum', 10: 'Optimism', 56: 'BNB Chain', 146: 'Sonic', 5000: 'Mantle', 8453: 'Base', 42161: 'Arbitrum', 80094: 'Berachain', 999: 'HyperEVM' };
+const PENDLE_MIN_LIQUIDITY = 1e6;
+const PENDLE = 'https://api-v2.pendle.finance/core/v1';
+const pendleExpiry = (e) => { const d = new Date(e); return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }); };
 async function pendle(addr) {
   const a = String(addr).toLowerCase();
-  const r = await req(`https://api-v2.pendle.finance/core/v1/dashboard/positions/database/${a}?filterUsd=0.1`);
-  const out = [];
-  for (const c of (r && Array.isArray(r.positions) ? r.positions : [])) {
-    if (c && c.errorMessage) throw new Error('Pendle could not read every network');
-    const chain = PENDLE_CHAINS[Number(c.chainId)] || 'network ' + Number(c.chainId);
+  const r = await req(`${PENDLE}/dashboard/positions/database/${a}?filterUsd=0.1`);
+  if (!r || !Array.isArray(r.positions)) throw new Error('Pendle sent something other than a positions list');
+  const found = [];
+  for (const c of r.positions) {
+    if (!c || typeof c !== 'object') throw new Error('Pendle sent something other than a positions list');
+    if (c.errorMessage) throw new Error('Pendle could not read every network');
+    const chainId = Number(c.chainId);
     for (const p of Array.isArray(c.openPositions) ? c.openPositions : []) {
-      const market = String(p.marketId || '').split('-').pop();
-      if (!/^0x[0-9a-fA-F]{40}$/.test(market)) continue;
-      const short = market.slice(0, 6) + '\u2026' + market.slice(-4);
+      const market = String((p && p.marketId) || '').split('-').pop().toLowerCase();
+      if (!/^0x[0-9a-f]{40}$/.test(market)) continue;
       for (const [kind, label] of [['pt', 'PT'], ['yt', 'YT'], ['lp', 'LP']]) {
         const usd = num(p[kind] && p[kind].valuation);
-        if (!(usd > 0)) continue;
-        out.push({ kind: 'crypto', sym: 'PENDLE-' + label, name: 'Pendle ' + label + ' on ' + chain + ' (market ' + short + ')', qty: null, price: null, usd,
-          chain: 'Pendle', cg: null, key: 'pendle:' + Number(c.chainId) + ':' + market.toLowerCase() + ':' + kind, usdRow: true, pv: 2 });
+        if (usd > 0) found.push({ chainId, market, kind, label, usd });
       }
     }
   }
-  return out;
+  if (!found.length) return [];
+  // Market details for every market held: name, expiry, liquidity. Only active markets come back.
+  const ids = [...new Set(found.map((f) => f.chainId + '-' + f.market))];
+  const info = {};
+  for (let i = 0; i < ids.length; i += 20) {
+    const m = await req(`${PENDLE}/markets/all?isActive=true&ids=${encodeURIComponent(ids.slice(i, i + 20).join(','))}`);
+    const list = Array.isArray(m) ? m : m && Array.isArray(m.markets) ? m.markets : m && Array.isArray(m.results) ? m.results : null;
+    if (!list) throw new Error('Pendle sent something other than a market list');
+    for (const x of list) {
+      const id = String((x && (x.id || (x.chainId + '-' + x.address))) || '').toLowerCase();
+      if (id) info[id] = x;
+    }
+  }
+  return found.map((f) => {
+    const id = f.chainId + '-' + f.market;
+    const m = info[id];
+    const chain = PENDLE_CHAINS[f.chainId] || 'network ' + f.chainId;
+    const liq = m ? num((m.details && m.details.liquidity) ?? (m.liquidity && m.liquidity.usd)) : 0;
+    const title = m && m.name ? clean(String(m.name).slice(0, 40), 'a market') + (m.expiry && pendleExpiry(m.expiry) ? ', expires ' + pendleExpiry(m.expiry) : '') : 'market ' + f.market.slice(0, 6) + '\u2026' + f.market.slice(-4);
+    const notCounted = !m ? 'Pendle doesn\u2019t list this market as active' : liq < PENDLE_MIN_LIQUIDITY ? 'Thinly traded: about $' + Math.round(liq).toLocaleString('en-US') + ' of liquidity in its Pendle market' : '';
+    return { kind: 'crypto', sym: 'PENDLE-' + f.label, name: 'Pendle ' + f.label + ' ' + title + ' (' + chain + ')', qty: null, price: null, usd: f.usd,
+      chain: 'Pendle', cg: null, key: 'pendle:' + f.chainId + ':' + f.market + ':' + f.kind, usdRow: true, pv: 2, ...(notCounted ? { notCounted } : {}) };
+  });
 }
 
 // Reads one wallet. Returns { holdings, warn }.
