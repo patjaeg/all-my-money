@@ -707,6 +707,87 @@ test('requests carry a plain app User-Agent, and a failed network says why', asy
   assert.ok(!JSON.stringify(r.why).includes(A.slice(2, 12)), 'no address in the reasons');
 });
 
+test('reads Pendle PT, YT and LP positions as dollar rows, once each', async () => {
+  reset();
+  const A = '0x' + '6'.repeat(40);
+  const M = '0x' + 'a'.repeat(40), M2 = '0x' + 'b'.repeat(40);
+  on((u) => u === 'https://api-v2.pendle.finance/core/v1/dashboard/positions/database/' + A + '?filterUsd=0.1', { positions: [
+    { chainId: 42161, openPositions: [{ marketId: '42161-' + M, pt: { balance: '12500', valuation: 12034.5 }, yt: { balance: '0', valuation: 0 }, lp: { balance: '0', valuation: 0 } }], closedPositions: [], syPositions: [], errorMessage: null },
+    { chainId: 1, openPositions: [{ marketId: '1-' + M2, pt: { valuation: 0 }, yt: { valuation: 40.25 }, lp: { valuation: 310 } }], closedPositions: [{ marketId: '1-' + M2, pt: { valuation: 999 } }] }
+  ] });
+  on((u) => u.startsWith('https://api-v2.pendle.finance/core/v1/markets/all?isActive=true&ids='), { markets: [
+    { id: '42161-' + M, name: 'sUSDai', expiry: '2027-02-25T00:00:00.000Z', details: { liquidity: 25000000 } },
+    { id: '1-' + M2, name: 'weETH', expiry: '2027-06-24T00:00:00.000Z', details: { liquidity: 3000000 } }] });
+  const h = await crypto.pendle(A);
+  assert.deepStrictEqual(h.map((x) => [x.key, x.usd]), [['pendle:42161:' + M + ':pt', 12034.5], ['pendle:1:' + M2 + ':yt', 40.25], ['pendle:1:' + M2 + ':lp', 310]]);
+  assert.ok(h.every((x) => x.usdRow && x.cg === null && x.chain === 'Pendle' && !x.notCounted));
+  assert.strictEqual(h[0].name, 'Pendle PT sUSDai, expires Feb 25, 2027 (Arbitrum)');
+  const ask = calls.find((c) => c.url.includes('/markets/all'));
+  assert.ok(decodeURIComponent(ask.url).endsWith('ids=42161-' + M + ',1-' + M2), 'one details request for both markets');
+  const S = [{ id: 'w', accounts: [{ cat: 'crypto', fromHoldings: true, holdings: h }] }];
+  assert.strictEqual(Calc.totals(S, {}, { hidden: [], include: [] }).total, 12034.5 + 40.25 + 310, 'closed positions are not counted');
+});
+
+test('a Pendle position counts $0 when its market is thin or not active, and can still be counted by hand', async () => {
+  reset();
+  const A = '0x' + '6'.repeat(40);
+  const THIN = '0x' + 'c'.repeat(40), GONE = '0x' + 'd'.repeat(40);
+  on((u) => u.includes('/dashboard/positions/database/'), { positions: [{ chainId: 42161, openPositions: [
+    { marketId: '42161-' + THIN, pt: { valuation: 1000000 } }, { marketId: '42161-' + GONE, pt: { valuation: 5000 } }] }] });
+  // Someone made a market with $5K of liquidity and sent the address a "$1M" position; the other market isn't active.
+  on((u) => u.includes('/markets/all'), { markets: [{ id: '42161-' + THIN, name: 'FREE', expiry: '2027-01-01T00:00:00.000Z', details: { liquidity: 5000 } }] });
+  const h = await crypto.pendle(A);
+  const S = [{ id: 'w', accounts: [{ cat: 'crypto', fromHoldings: true, holdings: h }] }];
+  const v = { hidden: [], include: [] };
+  assert.strictEqual(Calc.totals(S, {}, v).total, 0);
+  const U = Calc.unpricedHoldings(S, {}, v);
+  assert.match(U.find((u) => u.key.includes(THIN)).reason, /Thinly traded: about \$5,000 of liquidity/);
+  assert.match(U.find((u) => u.key.includes(GONE)).reason, /doesn\u2019t list this market as active/);
+  assert.strictEqual(Calc.totals(S, {}, { ...v, include: ['pendle:42161:' + GONE + ':pt'] }).total, 5000, 'Pat can count one by hand');
+});
+
+test('an answer from Pendle that is not a positions list fails the read instead of reading as no positions', async () => {
+  const A = '0x' + '6'.repeat(40);
+  for (const body of [{}, { positions: null }, { positions: 'down for maintenance' }, '<html>maintenance</html>', [{ chainId: 1 }], { positions: [null] }]) {
+    reset();
+    on((u) => u.includes('/dashboard/positions/database/'), body);
+    await assert.rejects(crypto.pendle(A), undefined, JSON.stringify(body));
+  }
+  // A network Pendle couldn't read fails the read too.
+  reset();
+  on((u) => u.includes('/dashboard/positions/database/'), { positions: [{ chainId: 42161, openPositions: [], errorMessage: 'timeout' }] });
+  await assert.rejects(crypto.pendle(A));
+  // So does a market list that isn't a list.
+  reset();
+  on((u) => u.includes('/dashboard/positions/database/'), { positions: [{ chainId: 1, openPositions: [{ marketId: '1-0x' + 'e'.repeat(40), pt: { valuation: 10 } }] }] });
+  on((u) => u.includes('/markets/all'), { error: 'busy' });
+  await assert.rejects(crypto.pendle(A));
+  // A real empty account is fine, and makes no market request.
+  reset();
+  on((u) => u.includes('/dashboard/positions/database/'), { positions: [] });
+  assert.deepStrictEqual(await crypto.pendle(A), []);
+  assert.ok(!calls.some((c) => c.url.includes('/markets/all')));
+});
+
+test('the Pendle host allows only the positions list and the market list', () => {
+  const { check } = require('../src/net');
+  const A = '0x' + '6'.repeat(40);
+  assert.strictEqual(check('https://api-v2.pendle.finance/core/v1/dashboard/positions/database/' + A + '?filterUsd=0.1', 'GET'), '');
+  assert.ok(check('https://api-v2.pendle.finance/core/v1/sdk/42161/markets/' + A + '/swap', 'GET'), 'no trade routes');
+  assert.strictEqual(check('https://api-v2.pendle.finance/core/v1/markets/all?isActive=true&ids=42161-' + A, 'GET'), '');
+  assert.ok(check('https://api-v2.pendle.finance/core/v1/dashboard/positions/database/' + A, 'POST'), 'GET only');
+});
+
+test('the app clears the certificate-check override and never resends Schwab\u2019s sign-in code', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
+  assert.ok(main.indexOf('delete process.env.NODE_TLS_REJECT_UNAUTHORIZED') > -1 && main.indexOf('delete process.env.NODE_TLS_REJECT_UNAUTHORIZED') < main.indexOf("require('./net')"), 'cleared before any request code loads');
+  const once = main.match(/\n    if \((\/\^https:.*\$\/)\.test\(String\(u\)\)\) return globalThis\.fetch\(u, o\);/);
+  assert.ok(once, 'one-time calls go through Node only');
+  const re = eval(once[1]);
+  for (const u of ['https://api.schwabapi.com/v1/oauth/token', 'https://production.plaid.com/item/public_token/exchange', 'https://production.plaid.com/item/remove']) assert.ok(re.test(u), u + ' is never resent');
+  assert.ok(!re.test('https://api.coingecko.com/api/v3/simple/price'));
+});
+
 test('update-keys.json holds only Ed25519 public keys', () => {
   const nodeCrypto = require('crypto');
   const { keys } = require('../src/update-keys.json');

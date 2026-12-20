@@ -1,4 +1,6 @@
 const { app, BrowserWindow, ipcMain, safeStorage, Tray, Menu, Notification, shell, nativeImage, net, session, dialog, protocol } = require('electron');
+// Certificate checks can't be turned off for Node's fetch from outside the app.
+delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
 const path = require('path');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -610,7 +612,12 @@ app.whenReady().then(() => {
   // Node's own fetch first: CoinGecko answered PowerShell but not the app's Chromium requests on Pat's PC.
   // If Node can't connect at all (for example, a network that only works through Windows' proxy settings),
   // the same request goes through Electron's network stack. A timeout or an answer of any kind is final.
+  // API requests: Node's own fetch first (CoinGecko answered PowerShell but not the app's Chromium requests on
+  // Pat's PC). If Node can't connect at all (for example, a network that only works through Windows' proxy
+  // settings), the same request goes through Electron's network stack. A timeout or an answer of any kind is final.
   netx.http.fetch = async (u, o) => {
+    // One-time calls are never sent twice: Schwab's sign-in code exchange and Plaid's token exchange and removal.
+    if (/^https:\/\/(api\.schwabapi\.com\/v1\/oauth\/token|(production|sandbox)\.plaid\.com\/item\/(public_token\/exchange|remove))$/.test(String(u))) return globalThis.fetch(u, o);
     try { return await globalThis.fetch(u, o); }
     catch (e) { if (e && e.name === 'AbortError') throw e; return electronFetch(u, o); }
   };
