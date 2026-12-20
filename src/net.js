@@ -47,6 +47,8 @@ const RULES = [
   // Public RPC nodes, used without a key: a coin balance, and a token balance (balanceOf) for the listed contracts
   // only. Every call is read-only; sending a transaction is not on the method list.
   { host: /^(ethereum|arbitrum-one|base|optimism|polygon-bor|avalanche-c-chain|bsc)-rpc\.publicnode\.com$/, allow: [['POST', /^\/?$/]], rpc: ['eth_getBalance', 'eth_call'], callCheck: rpcCallOk },
+  // Pendle: a read-only list of the address's positions and their dollar values.
+  { host: 'api-v2.pendle.finance', allow: [['GET', /^\/core\/v1\/dashboard\/positions\/database\/0x[0-9a-f]{40}$/]] },
   { host: 'api.g.alchemy.com', allow: [['POST', /^\/data\/v1\/[A-Za-z0-9_-]{1,100}\/assets\/tokens\/by-address$/]] },
   { host: 'api.mainnet-beta.solana.com', allow: [['POST', /^\/?$/]], rpc: ['getBalance', 'getTokenAccountsByOwner', 'getProgramAccounts'] },
   { host: 'lite-api.jup.ag', allow: [['GET', /^\/tokens\/v2\/search$/]] },

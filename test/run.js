@@ -707,6 +707,40 @@ test('requests carry a plain app User-Agent, and a failed network says why', asy
   assert.ok(!JSON.stringify(r.why).includes(A.slice(2, 12)), 'no address in the reasons');
 });
 
+test('reads Pendle PT, YT and LP positions as dollar rows, once each', async () => {
+  reset();
+  const A = '0x' + '6'.repeat(40);
+  const M = '0x' + 'a'.repeat(40), M2 = '0x' + 'b'.repeat(40);
+  on((u) => u === 'https://api-v2.pendle.finance/core/v1/dashboard/positions/database/' + A + '?filterUsd=0.1', { positions: [
+    { chainId: 42161, openPositions: [{ marketId: '42161-' + M, pt: { balance: '12500', valuation: 12034.5 }, yt: { balance: '0', valuation: 0 }, lp: { balance: '0', valuation: 0 } }], closedPositions: [], syPositions: [], errorMessage: null },
+    { chainId: 1, openPositions: [{ marketId: '1-' + M2, pt: { valuation: 0 }, yt: { valuation: 40.25 }, lp: { valuation: 310 } }], closedPositions: [{ marketId: '1-' + M2, pt: { valuation: 999 } }] }
+  ] });
+  const h = await crypto.pendle(A);
+  assert.deepStrictEqual(h.map((x) => [x.key, x.usd]), [['pendle:42161:' + M + ':pt', 12034.5], ['pendle:1:' + M2 + ':yt', 40.25], ['pendle:1:' + M2 + ':lp', 310]]);
+  assert.ok(h.every((x) => x.usdRow && x.cg === null && x.chain === 'Pendle'));
+  assert.match(h[0].name, /^Pendle PT on Arbitrum \(market 0xaaaa…aaaa\)$/);
+  const S = [{ id: 'w', accounts: [{ cat: 'crypto', fromHoldings: true, holdings: h }] }];
+  assert.strictEqual(Calc.totals(S, {}, { hidden: [], include: [] }).total, 12034.5 + 40.25 + 310, 'closed positions are not counted');
+  // A network Pendle couldn't read makes the whole read fail, so the last values are kept.
+  reset();
+  on((u) => u.includes('api-v2.pendle.finance'), { positions: [{ chainId: 42161, openPositions: [], errorMessage: 'timeout' }] });
+  await assert.rejects(crypto.pendle(A));
+});
+
+test('the Pendle host allows only the positions list for an address', () => {
+  const { check } = require('../src/net');
+  const A = '0x' + '6'.repeat(40);
+  assert.strictEqual(check('https://api-v2.pendle.finance/core/v1/dashboard/positions/database/' + A + '?filterUsd=0.1', 'GET'), '');
+  assert.ok(check('https://api-v2.pendle.finance/core/v1/sdk/42161/markets/' + A + '/swap', 'GET'), 'no trade routes');
+  assert.ok(check('https://api-v2.pendle.finance/core/v1/dashboard/positions/database/' + A, 'POST'), 'GET only');
+});
+
+test('the app clears the certificate-check override and never resends Schwab\u2019s sign-in code', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
+  assert.ok(main.indexOf('delete process.env.NODE_TLS_REJECT_UNAUTHORIZED') > -1 && main.indexOf('delete process.env.NODE_TLS_REJECT_UNAUTHORIZED') < main.indexOf("require('./net')"), 'cleared before any request code loads');
+  assert.ok(/api\\\.schwabapi\\\.com\\\/v1\\\/oauth\\\/token\$\/\.test\(String\(u\)\)\) throw e;/.test(main), 'the token call is not retried');
+});
+
 test('update-keys.json holds only Ed25519 public keys', () => {
   const nodeCrypto = require('crypto');
   const { keys } = require('../src/update-keys.json');

@@ -393,6 +393,33 @@ async function zcash(addr) {
   return [row('ZEC', 'Zcash', zats / 1e8, null, 'Zcash', { key: 'zec:' + addr })];
 }
 
+/* ---------- Pendle ---------- */
+// Pendle's own positions API: every PT, YT and LP position the address holds, on every network Pendle runs on,
+// each with its value in US dollars as Pendle reports it. Shown as dollar rows (like a Hyperliquid vault), so the
+// PT token that may also show in the wallet list stays at $0 there and nothing is counted twice.
+const PENDLE_CHAINS = { 1: 'Ethereum', 10: 'Optimism', 56: 'BNB Chain', 146: 'Sonic', 5000: 'Mantle', 8453: 'Base', 42161: 'Arbitrum', 80094: 'Berachain', 999: 'HyperEVM' };
+async function pendle(addr) {
+  const a = String(addr).toLowerCase();
+  const r = await req(`https://api-v2.pendle.finance/core/v1/dashboard/positions/database/${a}?filterUsd=0.1`);
+  const out = [];
+  for (const c of (r && Array.isArray(r.positions) ? r.positions : [])) {
+    if (c && c.errorMessage) throw new Error('Pendle could not read every network');
+    const chain = PENDLE_CHAINS[Number(c.chainId)] || 'network ' + Number(c.chainId);
+    for (const p of Array.isArray(c.openPositions) ? c.openPositions : []) {
+      const market = String(p.marketId || '').split('-').pop();
+      if (!/^0x[0-9a-fA-F]{40}$/.test(market)) continue;
+      const short = market.slice(0, 6) + '\u2026' + market.slice(-4);
+      for (const [kind, label] of [['pt', 'PT'], ['yt', 'YT'], ['lp', 'LP']]) {
+        const usd = num(p[kind] && p[kind].valuation);
+        if (!(usd > 0)) continue;
+        out.push({ kind: 'crypto', sym: 'PENDLE-' + label, name: 'Pendle ' + label + ' on ' + chain + ' (market ' + short + ')', qty: null, price: null, usd,
+          chain: 'Pendle', cg: null, key: 'pendle:' + Number(c.chainId) + ':' + market.toLowerCase() + ':' + kind, usdRow: true, pv: 2 });
+      }
+    }
+  }
+  return out;
+}
+
 // Reads one wallet. Returns { holdings, warn }.
 async function readWallet(src, opts = {}) {
   const addr = String(src.addr || '').trim();
@@ -409,6 +436,7 @@ async function readWallet(src, opts = {}) {
           return { holdings: [], warn: ['Ethereum networks'], failed: all };
         }),
         hyperliquid(addr).then((h) => ({ holdings: [...h], warn: h.warn || [], failed: h.failed || [] })).catch((e) => ({ holdings: [], warn: ['Hyperliquid'], failed: ['hl:'], why: { Hyperliquid: reason(e) } })),
+        pendle(addr).then((h) => ({ holdings: h, warn: [] })).catch((e) => ({ holdings: [], warn: ['Pendle'], failed: ['pendle:'], why: { Pendle: reason(e) } })),
         opts.alchemyKey ? Promise.resolve({ holdings: [], warn: [] }) : hyperEvmNative(addr).then((h) => ({ holdings: h, warn: [] })).catch((e) => ({ holdings: [], warn: ['HyperEVM'], failed: ['hyperevm:'], why: { HyperEVM: reason(e) } }))
       ];
       const parts = await Promise.all(tasks);
@@ -426,4 +454,4 @@ async function readWallet(src, opts = {}) {
   }
 }
 
-module.exports = { clean, readWallet, hyperliquid, hlSpotPrices, hlPortfolioValue, solana, evmBlockscout, evmNoKey, evmRpcChain, evmAlchemy, bitcoin, zcash, fromUnits, looksFake };
+module.exports = { clean, readWallet, pendle, hyperliquid, hlSpotPrices, hlPortfolioValue, solana, evmBlockscout, evmNoKey, evmRpcChain, evmAlchemy, bitcoin, zcash, fromUnits, looksFake };

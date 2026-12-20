@@ -1,4 +1,6 @@
 const { app, BrowserWindow, ipcMain, safeStorage, Tray, Menu, Notification, shell, nativeImage, net, session, dialog, protocol } = require('electron');
+// Certificate checks can't be turned off for Node's fetch from outside the app.
+delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
 const path = require('path');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -612,7 +614,12 @@ app.whenReady().then(() => {
   // the same request goes through Electron's network stack. A timeout or an answer of any kind is final.
   netx.http.fetch = async (u, o) => {
     try { return await globalThis.fetch(u, o); }
-    catch (e) { if (e && e.name === 'AbortError') throw e; return electronFetch(u, o); }
+    catch (e) {
+      if (e && e.name === 'AbortError') throw e;
+      // A sign-in code can be exchanged only once, so Schwab's token call is never sent a second time.
+      if (/^https:\/\/api\.schwabapi\.com\/v1\/oauth\/token$/.test(String(u))) throw e;
+      return electronFetch(u, o);
+    }
   };
   store = createStore(DEMO ? path.join(app.getPath('temp'), 'amm-demo') : app.getPath('userData'), crypt());
   data = DEMO ? demo.data() : store.load();
