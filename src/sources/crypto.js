@@ -1,8 +1,8 @@
 // Reads wallet balances from free public sources. No key is needed, except the optional free Alchemy key
 // that widens coverage of Ethereum layer-2 networks.
-const { req } = require('../net');
+const { req, reason } = require('../net');
 const { cgFor, detect } = require('../calc');
-const { evmId, solId, nativeId } = require('../tokens');
+const { EVM, DECIMALS, SYMBOL, evmId, solId, nativeId, hlId } = require('../tokens');
 
 const ALCHEMY_NETWORKS = [
   ['eth-mainnet', 'Ethereum'], ['base-mainnet', 'Base'], ['arb-mainnet', 'Arbitrum'], ['opt-mainnet', 'Optimism'],
@@ -19,6 +19,18 @@ const BLOCKSCOUT = [
   ['https://unichain.blockscout.com', 'Unichain', 'ETH']
 ];
 
+// Used without a key when a network's explorer can't be read (or has none): each network's free public RPC
+// node. It reads only the network's own coin and the token contracts listed in tokens.js, which are the only
+// tokens that count toward the total anyway.
+const RPC = [
+  ['https://ethereum-rpc.publicnode.com', 'Ethereum', 'ETH'],
+  ['https://arbitrum-one-rpc.publicnode.com', 'Arbitrum', 'ETH'],
+  ['https://base-rpc.publicnode.com', 'Base', 'ETH'],
+  ['https://optimism-rpc.publicnode.com', 'Optimism', 'ETH'],
+  ['https://polygon-bor-rpc.publicnode.com', 'Polygon', 'POL'],
+  ['https://avalanche-c-chain-rpc.publicnode.com', 'Avalanche', 'AVAX'],
+  ['https://bsc-rpc.publicnode.com', 'BNB Chain', 'BNB']
+];
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const fromUnits = (raw, dec) => {
   try {
@@ -85,7 +97,7 @@ async function evmAlchemy(addr, key) {
 }
 
 async function evmBlockscout(addr) {
-  const out = [], warn = [], failed = [];
+  const out = [], warn = [], failed = [], why = {};
   await Promise.all(BLOCKSCOUT.map(async ([base, chain, nativeSym]) => {
     try {
       const [info, toks] = await Promise.all([
@@ -107,9 +119,52 @@ async function evmBlockscout(addr) {
         const contract = tk.address_hash || tk.address;
         out.push(row(tk.symbol, tk.name, qty, price, chain, { key: chain + ':' + contract, cg: evmId(chain, contract) }));
       }
-    } catch { warn.push(chain); failed.push(chain + ':'); } // keep this network's last values
+    } catch (e) { warn.push(chain); failed.push(chain + ':'); why[chain] = reason(e); } // keep this network's last values
   }));
-  return { holdings: out, warn, failed };
+  return { holdings: out, warn, failed, why };
+}
+
+// Reads one network's own coin and listed tokens from its public RPC node. Throws if the node can't be read.
+const hexUnits = (hex, dec) => {
+  if (typeof hex !== 'string' || !/^0x[0-9a-fA-F]*$/.test(hex)) throw new Error('bad RPC answer');
+  const v = hex === '0x' ? 0n : BigInt(hex);
+  const d = 10n ** BigInt(dec);
+  return Number(v / d) + Number(v % d) / Number(d);
+};
+async function evmRpcChain(addr, url, chain, nativeSym) {
+  const a = String(addr).toLowerCase();
+  const tokens = Object.keys(DECIMALS[chain] || {});
+  const calls = [{ jsonrpc: '2.0', id: 0, method: 'eth_getBalance', params: [a, 'latest'] },
+    ...tokens.map((t, i) => ({ jsonrpc: '2.0', id: i + 1, method: 'eth_call', params: [{ to: t, data: '0x70a08231' + a.slice(2).padStart(64, '0') }, 'latest'] }))];
+  const r = await req(url, { method: 'POST', json: calls });
+  if (!Array.isArray(r)) throw new Error('bad RPC answer');
+  const byId = {};
+  for (const x of r) if (x && typeof x.id === 'number') byId[x.id] = x;
+  const res = (id) => { const x = byId[id]; if (!x || x.error || x.result == null) throw new Error('RPC call failed'); return x.result; };
+  const out = [];
+  const qty = hexUnits(res(0), 18);
+  if (qty) out.push(row(nativeSym, nativeSym === 'ETH' ? 'Ether' : nativeSym, qty, null, chain, { key: chain + ':native', cg: nativeId(nativeSym) }));
+  tokens.forEach((t, i) => {
+    const q = hexUnits(res(i + 1), DECIMALS[chain][t]);
+    const cg = EVM[chain][t];
+    if (q) out.push(row(SYMBOL[cg] || cg, SYMBOL[cg] || cg, q, null, chain, { key: chain + ':' + t, cg }));
+  });
+  return out;
+}
+
+// Without a key: each network's explorer first (it also lists tokens that don't count), then its RPC node for a
+// network whose explorer failed or that has no explorer here.
+async function evmNoKey(addr) {
+  const b = await evmBlockscout(addr);
+  const out = [...b.holdings], warn = [], failed = [], why = {};
+  const explored = new Set(BLOCKSCOUT.map((x) => x[1]));
+  await Promise.all(RPC.map(async ([url, chain, nativeSym]) => {
+    if (explored.has(chain) && !b.failed.includes(chain + ':')) return;
+    try { out.push(...(await evmRpcChain(addr, url, chain, nativeSym))); } catch (e) { warn.push(chain); failed.push(chain + ':'); why[chain] = (b.why[chain] ? 'explorer ' + b.why[chain] + ', node ' : '') + reason(e); }
+  }));
+  // A network with an explorer but no RPC node here keeps the explorer's result.
+  for (const f of b.failed) if (!RPC.some((x) => x[1] + ':' === f)) { failed.push(f); warn.push(f.slice(0, -1)); why[f.slice(0, -1)] = b.why[f.slice(0, -1)]; }
+  return { holdings: out, warn, failed, why };
 }
 
 async function hyperEvmNative(addr) {
@@ -129,7 +184,13 @@ function hlSpotPrices(meta) {
   const tokens = meta[0].tokens || [], universe = meta[0].universe || [], ctxs = meta[1] || [];
   const byIndex = {};
   for (const t of tokens) byIndex[t.index] = t.name;
-  const pairs = universe.map((u, i) => ({ base: byIndex[u.tokens && u.tokens[0]], quote: byIndex[u.tokens && u.tokens[1]], p: num((ctxs[i] || {}).midPx || (ctxs[i] || {}).markPx), vol: num((ctxs[i] || {}).dayNtlVlm) }))
+  // Each market's context names its market in "coin" ("PURR/USDC", "@107"). Match on that when it's there, so a
+  // context can never lend its price to another market; otherwise fall back to the same position.
+  const ctxByCoin = {};
+  for (const c of ctxs) if (c && typeof c.coin === 'string') ctxByCoin[c.coin] = c;
+  const hasCoin = Object.keys(ctxByCoin).length > 0;
+  const ctxFor = (u, i) => (hasCoin ? ctxByCoin[u.name] : ctxs[i]) || {};
+  const pairs = universe.map((u, i) => { const c = ctxFor(u, i); return { base: byIndex[u.tokens && u.tokens[0]], quote: byIndex[u.tokens && u.tokens[1]], p: num(c.midPx || c.markPx), vol: num(c.dayNtlVlm) }; })
     .filter((x) => x.base && x.quote && x.p > 0)
     .sort((a, b) => (a.quote === 'USDC' ? -1 : 0) - (b.quote === 'USDC' ? -1 : 0) || b.vol - a.vol);
   for (let pass = 0; pass < 3; pass++) for (const x of pairs) if (px[x.base] == null && px[x.quote] != null) px[x.base] = x.p * px[x.quote];
@@ -158,10 +219,13 @@ async function hyperliquid(addr) {
   ]);
   const px = hlSpotPrices(meta);
   const tokenName = {};
-  if (Array.isArray(meta) && meta[0]) for (const t of meta[0].tokens || []) tokenName[t.index] = t.name;
-  const coinRow = (sym, name, qty, chain, key) => row(sym, name, qty, px[sym] ?? null, chain, { key });
+  const tokenIdOf = {};
+  if (Array.isArray(meta) && meta[0]) for (const t of meta[0].tokens || []) { tokenName[t.index] = t.name; tokenIdOf[t.index] = t.tokenId; }
+  // A Hyperliquid token is priced as a real coin only when its index and name are pinned in tokens.js (hlId);
+  // pv 3 marks rows priced that way (see calc.pricing for older rows).
+  const coinRow = (sym, name, qty, chain, key, index) => row(sym, name, qty, px[sym] ?? null, chain, { key, cg: hlId(index, sym, tokenIdOf[index]), pv: 3 });
   // Only tokens with a reliable price count, here and in the app's total (see Calc.pricing); MAX-style airdrops don't.
-  const sum = (rows) => rows.reduce((t, h) => t + (h.usdRow || cgFor(h.sym) ? h.usd || 0 : 0), 0);
+  const sum = (rows) => rows.reduce((t, h) => t + (h.usdRow || h.cg ? h.usd || 0 : 0), 0);
   const official = portfolio === NONE ? null : hlPortfolioValue(portfolio);
   const near = (a, b) => Math.abs(a - b) <= Math.max(5, 0.02 * Math.abs(b));
 
@@ -169,7 +233,7 @@ async function hyperliquid(addr) {
   const spotRows = [];
   for (const b of (spot && spot.balances) || []) {
     const qty = num(b.total);
-    if (qty) spotRows.push(coinRow(b.coin, b.coin, qty, 'Hyperliquid', 'hl:spot:' + b.coin));
+    if (qty) spotRows.push(coinRow(b.coin, b.coin, qty, 'Hyperliquid', 'hl:spot:' + b.coin, b.token));
   }
 
   // Perps: the main exchange plus builder-deployed (HIP-3) exchanges. A standard account's perps value is
@@ -196,7 +260,7 @@ async function hyperliquid(addr) {
   for (const [tok, st] of (earn && earn !== NONE && earn.tokenToState) || []) {
     const sym = tokenName[tok] || 'Token ' + tok;
     const supplied = num(st && st.supply && st.supply.value);
-    if (supplied) earnRows.push(row(sym, sym + ' in Hyperliquid Earn', supplied, px[sym] ?? null, 'Hyperliquid Earn', { key: 'hl:earn:' + sym }));
+    if (supplied) earnRows.push(row(sym, sym + ' in Hyperliquid Earn', supplied, px[sym] ?? null, 'Hyperliquid Earn', { key: 'hl:earn:' + sym, cg: hlId(Number(tok), sym, tokenIdOf[tok]), pv: 3 }));
   }
 
   // Staked HYPE is held apart from the trading account.
@@ -204,7 +268,7 @@ async function hyperliquid(addr) {
   const stakeRows = [];
   if (stake && stake !== NONE) {
     const staked = num(stake.delegated) + num(stake.undelegated) + num(stake.totalPendingWithdrawal);
-    if (staked) stakeRows.push(row('HYPE', 'Staked HYPE', staked, px.HYPE ?? null, 'Hyperliquid staking', { key: 'hl:staked' }));
+    if (staked) stakeRows.push(row('HYPE', 'Staked HYPE', staked, px.HYPE ?? null, 'Hyperliquid staking', { key: 'hl:staked', cg: 'hyperliquid', pv: 3 }));
   }
 
   // Pick the reading that fits Hyperliquid's own account total, if it gave one. Its total covers spot, perps and
@@ -339,19 +403,20 @@ async function readWallet(src, opts = {}) {
     case 'evm': {
       const warn = [];
       const tasks = [
-        (opts.alchemyKey ? evmAlchemy(addr, opts.alchemyKey) : evmBlockscout(addr)).catch((e) => {
+        (opts.alchemyKey ? evmAlchemy(addr, opts.alchemyKey) : evmNoKey(addr)).catch((e) => {
           if (opts.alchemyKey && e.status === 401) throw new Error('Alchemy rejected the key. Check it in Settings.');
-          const all = opts.alchemyKey ? ALCHEMY_NETWORKS.map((n) => n[0] + ':') : BLOCKSCOUT.map((b) => b[1] + ':');
+          const all = opts.alchemyKey ? ALCHEMY_NETWORKS.map((n) => n[0] + ':') : [...new Set([...BLOCKSCOUT.map((b) => b[1]), ...RPC.map((b) => b[1])])].map((c) => c + ':');
           return { holdings: [], warn: ['Ethereum networks'], failed: all };
         }),
-        hyperliquid(addr).then((h) => ({ holdings: [...h], warn: h.warn || [], failed: h.failed || [] })).catch(() => ({ holdings: [], warn: ['Hyperliquid'], failed: ['hl:'] })),
-        opts.alchemyKey ? Promise.resolve({ holdings: [], warn: [] }) : hyperEvmNative(addr).then((h) => ({ holdings: h, warn: [] })).catch(() => ({ holdings: [], warn: ['HyperEVM'], failed: ['hyperevm:'] }))
+        hyperliquid(addr).then((h) => ({ holdings: [...h], warn: h.warn || [], failed: h.failed || [] })).catch((e) => ({ holdings: [], warn: ['Hyperliquid'], failed: ['hl:'], why: { Hyperliquid: reason(e) } })),
+        opts.alchemyKey ? Promise.resolve({ holdings: [], warn: [] }) : hyperEvmNative(addr).then((h) => ({ holdings: h, warn: [] })).catch((e) => ({ holdings: [], warn: ['HyperEVM'], failed: ['hyperevm:'], why: { HyperEVM: reason(e) } }))
       ];
       const parts = await Promise.all(tasks);
-      const holdings = [], failed = [];
-      for (const p of parts) { holdings.push(...p.holdings); warn.push(...p.warn); failed.push(...(p.failed || [])); }
-      if (holdings.length === 0 && warn.length >= 2) throw new Error("Couldn't reach the wallet sources: " + warn.join(', '));
-      return { holdings, warn, failed, incomplete: failed.length > 0 };
+      const holdings = [], failed = [], why = {};
+      for (const p of parts) { holdings.push(...p.holdings); warn.push(...p.warn); failed.push(...(p.failed || [])); Object.assign(why, p.why || {}); }
+      // Only when every part failed is it an error; a part that failed keeps its last values (failed).
+      if (holdings.length === 0 && parts.every((p) => (p.failed || []).length > 0)) throw new Error("Couldn't reach the wallet sources: " + warn.join(', '));
+      return { holdings, warn, failed, why, incomplete: failed.length > 0 };
     }
     case 'solana': return solana(addr, opts.solanaRpc);
     case 'bitcoin': return { holdings: await bitcoin(addr), warn: [] };
@@ -361,4 +426,4 @@ async function readWallet(src, opts = {}) {
   }
 }
 
-module.exports = { clean, readWallet, hyperliquid, hlSpotPrices, hlPortfolioValue, solana, evmBlockscout, evmAlchemy, bitcoin, zcash, fromUnits, looksFake };
+module.exports = { clean, readWallet, hyperliquid, hlSpotPrices, hlPortfolioValue, solana, evmBlockscout, evmNoKey, evmRpcChain, evmAlchemy, bitcoin, zcash, fromUnits, looksFake };

@@ -15,6 +15,9 @@ class HttpError extends Error {
 }
 
 const http = { fetch: (...a) => globalThis.fetch(...a) };
+// The app's name and version only: no owner, link or other detail that would tie a request to a person.
+let UA = 'AllMyMoney';
+function setUserAgent(version) { UA = /^\d+\.\d+\.\d+$/.test(String(version)) ? 'AllMyMoney/' + version : 'AllMyMoney'; }
 
 /* ---------- allowlist ----------
    Every request the app makes goes through req(), and req() refuses anything not listed here: https only, fixed
@@ -22,6 +25,15 @@ const http = { fetch: (...a) => globalThis.fetch(...a) };
    send a transaction even if a bug or a tampered setting asked it to. JSON-RPC hosts also have a method list. */
 const ADDR = '[A-Za-z0-9]{20,100}';
 const BLOCKSCOUT_PATH = new RegExp('^/api/v2/addresses/0x[0-9a-fA-F]{40}(/token-balances)?$');
+const { EVM } = require('./tokens');
+const LISTED = new Set(Object.values(EVM).flatMap((m) => Object.keys(m)));
+// eth_call is allowed only as balanceOf(an address) on a listed token contract.
+function rpcCallOk(c) {
+  if (!Array.isArray(c.params) || c.params.length !== 2 || c.params[1] !== 'latest') return false;
+  if (c.method === 'eth_getBalance') return /^0x[0-9a-fA-F]{40}$/.test(String(c.params[0]));
+  const p = c.params[0];
+  return !!p && typeof p === 'object' && Object.keys(p).sort().join() === 'data,to' && LISTED.has(String(p.to)) && /^0x70a08231000000000000000000000000[0-9a-f]{40}$/.test(String(p.data));
+}
 const RULES = [
   // Schwab: sign-in tokens, account balances and positions, account nicknames. No orders, no transfers.
   { host: 'api.schwabapi.com', allow: [['POST', /^\/v1\/oauth\/token$/], ['GET', /^\/trader\/v1\/accounts$/], ['GET', /^\/trader\/v1\/userPreference$/]] },
@@ -32,6 +44,9 @@ const RULES = [
   { host: 'api.hyperliquid.xyz', allow: [['POST', /^\/info$/]] },
   { host: 'rpc.hyperliquid.xyz', allow: [['POST', /^\/evm$/]], rpc: ['eth_getBalance'] },
   { host: /^(eth|base|arbitrum|unichain)\.blockscout\.com$|^explorer\.optimism\.io$/, allow: [['GET', BLOCKSCOUT_PATH]] },
+  // Public RPC nodes, used without a key: a coin balance, and a token balance (balanceOf) for the listed contracts
+  // only. Every call is read-only; sending a transaction is not on the method list.
+  { host: /^(ethereum|arbitrum-one|base|optimism|polygon-bor|avalanche-c-chain|bsc)-rpc\.publicnode\.com$/, allow: [['POST', /^\/?$/]], rpc: ['eth_getBalance', 'eth_call'], callCheck: rpcCallOk },
   { host: 'api.g.alchemy.com', allow: [['POST', /^\/data\/v1\/[A-Za-z0-9_-]{1,100}\/assets\/tokens\/by-address$/]] },
   { host: 'api.mainnet-beta.solana.com', allow: [['POST', /^\/?$/]], rpc: ['getBalance', 'getTokenAccountsByOwner', 'getProgramAccounts'] },
   { host: 'lite-api.jup.ag', allow: [['GET', /^\/tokens\/v2\/search$/]] },
@@ -65,6 +80,7 @@ function check(url, method, json, hop = false) {
   if (rule.rpc) {
     const calls = Array.isArray(json) ? json : [json];
     if (!calls.length || !calls.every((c) => c && rule.rpc.includes(c.method))) return 'RPC method not allowed';
+    if (rule.callCheck && !calls.every((c) => rule.callCheck(c))) return 'RPC call not allowed';
   }
   return '';
 }
@@ -74,7 +90,8 @@ async function req(url, opts = {}) {
   const why = check(url, method, json);
   if (why) { const e = new Error('Blocked a request the app does not make (' + why + ')'); e.blocked = true; throw e; }
   if (body !== undefined && json === undefined && form === undefined) throw Object.assign(new Error('Blocked a raw request body'), { blocked: true });
-  const h = { Accept: 'application/json', ...headers };
+  // A plain, non-browser User-Agent instead of Electron's Chrome-like one.
+  const h = { Accept: 'application/json', 'User-Agent': UA, ...headers };
   let b = body;
   if (json !== undefined) { b = JSON.stringify(json); h['Content-Type'] = 'application/json'; }
   if (form !== undefined) { b = new URLSearchParams(form).toString(); h['Content-Type'] = 'application/x-www-form-urlencoded'; }
@@ -87,7 +104,7 @@ async function req(url, opts = {}) {
   try {
     for (let hop = 0; ; hop++) {
       try {
-        res = await http.fetch(cur, hop ? { method: 'GET', headers: { Accept: h.Accept }, redirect: 'manual', signal: ctl.signal } : { method, headers: h, body: b, redirect: 'manual', signal: ctl.signal });
+        res = await http.fetch(cur, hop ? { method: 'GET', headers: { Accept: h.Accept, 'User-Agent': UA }, redirect: 'manual', signal: ctl.signal } : { method, headers: h, body: b, redirect: 'manual', signal: ctl.signal });
       } catch (e) {
         const err = new Error(e.name === 'AbortError' ? 'The request timed out' : 'Could not reach ' + new URL(cur).host);
         err.network = true;
@@ -108,4 +125,13 @@ async function req(url, opts = {}) {
   try { return text ? JSON.parse(text) : null; } catch { return text; }
 }
 
-module.exports = { req, http, HttpError, check, allowSolanaRpc };
+// A short reason for a failed request, for the "Not read" line. Never includes the address or the request.
+function reason(e) {
+  if (!e) return 'unknown error';
+  if (e.blocked) return 'blocked by the app';
+  if (e.status) return 'HTTP ' + e.status;
+  if (e.network) return /timed out/.test(e.message) ? 'timed out' : 'no connection';
+  return 'unexpected answer';
+}
+
+module.exports = { req, http, HttpError, check, allowSolanaRpc, reason, setUserAgent };

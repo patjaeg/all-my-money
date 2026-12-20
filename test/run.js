@@ -99,7 +99,7 @@ test('counts staking, vaults, other perp exchanges and non-USDC pairs; asks with
 // airdropped token, HYPE both delegated and undelegated in staking, one vault, and Hyperliquid's own total.
 test('a typical Hyperliquid account counts each dollar once and the airdrop as $0', async () => {
   reset();
-  const meta = [{ tokens: [{ name: 'USDC', index: 0 }, { name: 'HYPE', index: 150 }, { name: 'UBTC', index: 197 }, { name: 'UZEC', index: 260 }, { name: 'MAX', index: 500 }],
+  const meta = [{ tokens: [{ name: 'USDC', index: 0 }, { name: 'HYPE', index: 150 }, { name: 'UBTC', index: 197, tokenId: '0x8f254b963e8468305d409b33aa137c67' }, { name: 'UZEC', index: 260, tokenId: '0x1c994ad3381d31c86c8c2d74ed89a365' }, { name: 'MAX', index: 500, tokenId: '0x' + 'ab'.repeat(16) }],
     universe: [{ name: '@107', tokens: [150, 0] }, { name: '@142', tokens: [197, 0] }, { name: '@200', tokens: [260, 0] }, { name: '@300', tokens: [500, 0] }] },
     [{ midPx: '50.0', dayNtlVlm: '90000000' }, { midPx: '100000', dayNtlVlm: '5000000' }, { midPx: '400', dayNtlVlm: '800000' }, { midPx: '0.004', dayNtlVlm: '1200' }]];
   on((u, b) => b.type === 'userAbstraction', null);
@@ -606,6 +606,105 @@ test('the signing script refuses a key the app does not trust and checks its own
   const rsa = nodeCrypto.generateKeyPairSync('rsa', { modulusLength: 1024 });
   assert.throws(() => tool.parseKeys(JSON.stringify({ keys: [{ id: 'x', spki: spki(rsa.publicKey) }] })), /not an Ed25519/);
   assert.strictEqual(tool.parseKeys(JSON.stringify({ keys })).length, 2);
+});
+
+test('Hyperliquid prices are matched to their market by name, not position', () => {
+  const meta = [{ tokens: [{ name: 'USDC', index: 0 }, { name: 'HYPE', index: 150 }, { name: 'MAX', index: 500 }],
+    universe: [{ name: '@107', tokens: [150, 0], index: 107 }, { name: '@300', tokens: [500, 0], index: 300 }] },
+    [{ coin: '@300', midPx: '0.004', dayNtlVlm: '1200' }, { coin: '@107', midPx: '31.5', dayNtlVlm: '9e7' }]];
+  const px = crypto.hlSpotPrices(meta);
+  assert.strictEqual(px.HYPE, 31.5);
+  assert.strictEqual(px.MAX, 0.004);
+});
+
+test('Hyperliquid tokens count only when pinned by index and name; a look-alike counts $0', async () => {
+  reset();
+  const meta = [{ tokens: [{ name: 'USDC', index: 0 }, { name: 'HYPE', index: 150 }, { name: 'LINK', index: 901 }, { name: 'HYPE2', index: 902 }, { name: 'UBTC', index: 903, tokenId: '0x' + '12'.repeat(16) }],
+    universe: [{ name: '@107', tokens: [150, 0] }, { name: '@901', tokens: [901, 0] }, { name: '@902', tokens: [902, 0] }] },
+    [{ coin: '@107', midPx: '30', dayNtlVlm: '9e7' }, { coin: '@901', midPx: '20', dayNtlVlm: '5e6' }, { coin: '@902', midPx: '30', dayNtlVlm: '5e6' }]];
+  on((u, b) => b.type === 'userAbstraction', null);
+  on((u, b) => b.type === 'spotClearinghouseState', { balances: [
+    { coin: 'USDC', token: 0, total: '100' }, { coin: 'HYPE', token: 150, total: '10' },
+    // Anyone can deploy a token called LINK on Hyperliquid; its index isn't the pinned one.
+    { coin: 'LINK', token: 901, total: '1000' },
+    // A pinned name under another index is not the real coin either.
+    { coin: 'HYPE', token: 902, total: '1000' },
+    // Unit's coins are pinned by token ID: a UBTC with another ID is not bitcoin.
+    { coin: 'UBTC', token: 903, total: '1' }] });
+  on((u, b) => b.type === 'clearinghouseState', { marginSummary: { accountValue: '0' }, assetPositions: [] });
+  on((u, b) => b.type === 'spotMetaAndAssetCtxs', meta);
+  on((u, b) => b.type === 'delegatorSummary', { delegated: '5', undelegated: '0', totalPendingWithdrawal: '0' });
+  on((u, b) => b.type === 'userVaultEquities', []);
+  on((u, b) => b.type === 'borrowLendUserState', { tokenToState: [] });
+  on((u, b) => b.type === 'portfolio', null);
+  on((u, b) => b.type === 'perpDexs', [null]);
+  const h = await crypto.hyperliquid('0x' + '7'.repeat(40));
+  const S = [{ id: 'w', accounts: [{ cat: 'crypto', fromHoldings: true, holdings: h }] }];
+  const px = { hyperliquid: 30, chainlink: 20, bitcoin: 100000, 'usd-coin': 1 };
+  const view = { hidden: [], include: [], px, liq: { hyperliquid: { vol: 2e8, mcap: 1e10 }, chainlink: { vol: 5e8, mcap: 1e10 } } };
+  assert.strictEqual(Calc.totals(S, px, view).total, 100 + 10 * 30 + 5 * 30, 'USDC, HYPE spot and staked HYPE only');
+  assert.deepStrictEqual(Calc.unpricedHoldings(S, px, view).map((u) => u.sym).sort(), ['HYPE', 'LINK', 'UBTC'], 'the fake LINK, the second HYPE and the unpinned UBTC count $0');
+  // The look-alike check still runs on pinned tokens.
+  const off = h.map((r) => (r.key === 'hl:spot:HYPE' && r.cg ? { ...r, price: 3 } : r));
+  assert.ok(Calc.unpricedHoldings([{ id: 'w', accounts: [{ cat: 'crypto', fromHoldings: true, holdings: off }] }], px, view).some((u) => /copy/.test(u.reason)));
+  // A Hyperliquid row saved by 1.1.0 (priced by ticker) counts $0 until it is read again.
+  assert.strictEqual(Calc.counts({ kind: 'crypto', sym: 'LINK', qty: 1, cg: 'chainlink', pv: 2, key: 'hl:spot:LINK' }, view), false);
+});
+
+test('without a key, a network whose explorer fails is read from its public RPC node', async () => {
+  reset();
+  const A = '0x' + '5'.repeat(40);
+  const USDC_ARB = '0xaf88d065e77c8cc2239327c5edb3a432268e5831';
+  on((u) => u.includes('blockscout') || u.includes('optimism.io'), { __status: 503, body: {} });
+  on((u) => u === 'https://arbitrum-one-rpc.publicnode.com', (u, b) => b.map((c) => ({ jsonrpc: '2.0', id: c.id,
+    result: c.method === 'eth_getBalance' ? '0x' + (2n * 10n ** 18n).toString(16) : c.params[0].to === USDC_ARB ? '0x' + (12345678901n).toString(16) : '0x0' })));
+  on((u) => u.includes('publicnode.com'), (u, b) => b.map((c) => ({ jsonrpc: '2.0', id: c.id, result: '0x0' })));
+  const r = await crypto.evmNoKey(A);
+  const by = Object.fromEntries(r.holdings.map((x) => [x.key, x]));
+  assert.strictEqual(by['Arbitrum:native'].qty, 2);
+  assert.strictEqual(by['Arbitrum:native'].cg, 'ethereum');
+  assert.strictEqual(by['Arbitrum:' + USDC_ARB].qty, 12345.678901);
+  assert.strictEqual(by['Arbitrum:' + USDC_ARB].cg, 'usd-coin');
+  assert.deepStrictEqual(r.failed, ['Unichain:'], 'only the network with no RPC node here stays unread');
+  const rpcCalls = calls.filter((c) => c.url.includes('publicnode.com'));
+  assert.ok(rpcCalls.every((c) => c.body.every((x) => x.method === 'eth_getBalance' || (x.method === 'eth_call' && x.params[0].data.startsWith('0x70a08231')))));
+});
+
+test('the RPC nodes allow only coin and listed-token balances', () => {
+  const { check } = require('../src/net');
+  const U = 'https://ethereum-rpc.publicnode.com';
+  const A = '0x' + '5'.repeat(40);
+  const bal = (to, data) => ({ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{ to, data }, 'latest'] });
+  const USDC = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48';
+  assert.strictEqual(check(U, 'POST', [{ jsonrpc: '2.0', id: 0, method: 'eth_getBalance', params: [A, 'latest'] }, bal(USDC, '0x70a08231' + '0'.repeat(24) + '5'.repeat(40))]), '');
+  assert.ok(check(U, 'POST', [bal('0x' + '9'.repeat(40), '0x70a08231' + '0'.repeat(24) + '5'.repeat(40))]), 'an unlisted contract');
+  assert.ok(check(U, 'POST', [bal(USDC, '0xa9059cbb' + '0'.repeat(24) + '5'.repeat(40))]), 'any other function, such as transfer');
+  assert.ok(check(U, 'POST', [{ jsonrpc: '2.0', id: 1, method: 'eth_sendRawTransaction', params: ['0x00'] }]), 'sending a transaction');
+  assert.ok(check(U, 'POST', [{ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{ to: USDC, data: '0x70a08231' + '0'.repeat(24) + '5'.repeat(40), value: '0x1' }, 'latest'] }]), 'extra fields');
+  assert.ok(check('https://evil-rpc.publicnode.com', 'POST', [{ jsonrpc: '2.0', id: 0, method: 'eth_getBalance', params: [A, 'latest'] }]), 'another node');
+});
+
+test('requests carry a plain app User-Agent, and a failed network says why', async () => {
+  reset();
+  const A = '0x' + '5'.repeat(40);
+  on((u) => u.includes('blockscout') || u.includes('optimism.io'), { __status: 403, body: {} });
+  on((u) => u.includes('publicnode.com'), { __status: 403, body: {} });
+  on((u) => u.includes('rpc.hyperliquid.xyz'), { jsonrpc: '2.0', id: 1, result: '0x0' });
+  on((u, b) => b && b.type === 'spotClearinghouseState', { balances: [{ coin: 'USDC', token: 0, total: '5' }] });
+  on((u, b) => b && b.type === 'spotMetaAndAssetCtxs', [{ tokens: [{ name: 'USDC', index: 0 }], universe: [] }, []]);
+  on((u) => u.includes('hyperliquid.xyz/info'), null);
+  const r = await crypto.readWallet({ chain: 'evm', addr: A });
+  assert.ok(calls.length && calls.every((c) => c.headers['User-Agent'] === 'AllMyMoney'), 'every request names the app, not a browser');
+  const { setUserAgent } = require('../src/net');
+  setUserAgent('1.1.1');
+  reset(); on((u) => u.includes('mempool.space'), { chain_stats: { funded_txo_sum: 0, spent_txo_sum: 0 }, mempool_stats: { funded_txo_sum: 0, spent_txo_sum: 0 } });
+  await crypto.bitcoin('bc1qtestaddressqqqqqqqqqqqqqqqqqqqqqqqqqq');
+  assert.strictEqual(calls[0].headers['User-Agent'], 'AllMyMoney/1.1.1');
+  assert.ok(!/patjaeg|github|http|@|\(/i.test(calls[0].headers['User-Agent']), 'no owner, link or contact in the User-Agent');
+  setUserAgent('not a version'); setUserAgent(undefined);
+  assert.strictEqual(r.why.Ethereum, 'explorer HTTP 403, node HTTP 403');
+  assert.strictEqual(r.why.Unichain, 'HTTP 403');
+  assert.ok(!JSON.stringify(r.why).includes(A.slice(2, 12)), 'no address in the reasons');
 });
 
 test('update-keys.json holds only Ed25519 public keys', () => {

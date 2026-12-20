@@ -130,7 +130,7 @@ async function syncWallet(src) {
   // A part that couldn't be read keeps its last value, marked stale. If there is no last value and the wallet has
   // never been read in full, the total is incomplete, so no history is written until it is (see snapshot()).
   return {
-    warn: (r.warn || []).filter((w) => !/^Hyperliquid\u2019s own total/.test(w)).length ? 'Not read: ' + r.warn.filter((w) => !/^Hyperliquid\u2019s own total/.test(w)).join(', ') : '',
+    warn: (r.warn || []).filter((w) => !/^Hyperliquid\u2019s own total/.test(w)).length ? 'Not read: ' + r.warn.filter((w) => !/^Hyperliquid\u2019s own total/.test(w)).map((w) => (r.why && r.why[w] ? w + ' (' + r.why[w] + ')' : w)).join(', ') : '',
     status: {
       stale: carried.length ? { names: [...new Set(carried.map((h) => h.name || h.sym))].slice(0, 6), at: Math.min(...carried.map((h) => h.staleAt || Date.now())) } : null,
       partial: unknown,
@@ -202,7 +202,7 @@ async function syncPrices() {
     data.lastPrices = { px: px.px, ch: px.ch, liq: px.liq, at: px.at }; // used at the next start until CoinGecko answers
     save();
   } catch (e) {
-    px.err = e.status === 429 ? 'CoinGecko is limiting requests right now; prices will update shortly.' : "Couldn't reach CoinGecko for live prices.";
+    px.err = e.status === 429 ? 'CoinGecko is limiting requests right now; prices will update shortly.' : "Couldn't reach CoinGecko for live prices (" + netx.reason(e) + ').';
   }
   push();
 }
@@ -606,10 +606,20 @@ app.whenReady().then(() => {
   });
   denyPermissions(session.defaultSession);
   if (SMOKE) return smokeTest();
-  netx.http.fetch = electronFetch;
+  netx.setUserAgent(app.getVersion());
+  // Node's own fetch first: CoinGecko answered PowerShell but not the app's Chromium requests on Pat's PC.
+  // If Node can't connect at all (for example, a network that only works through Windows' proxy settings),
+  // the same request goes through Electron's network stack. A timeout or an answer of any kind is final.
+  netx.http.fetch = async (u, o) => {
+    try { return await globalThis.fetch(u, o); }
+    catch (e) { if (e && e.name === 'AbortError') throw e; return electronFetch(u, o); }
+  };
   store = createStore(DEMO ? path.join(app.getPath('temp'), 'amm-demo') : app.getPath('userData'), crypt());
   data = DEMO ? demo.data() : store.load();
   if (!DEMO) removeOldSignInData();
+  // History written before 1.1.1 is wrong: 1.0.x priced an airdropped token in the millions and 1.1.0 left out
+  // Hyperliquid's tokens. Start the chart again from 1.1.1's first complete total. Done once.
+  if (!DEMO && data.snapsVersion !== 2) { data.snaps = {}; data.snapsVersion = 2; save(); }
   if (!DEMO) { try { netx.allowSolanaRpc(secret('solana.rpc')); } catch { /* an old non-https setting: ignored */ } }
   if (DEMO) px = demo.prices();
   else if (data.lastPrices && data.lastPrices.px) {

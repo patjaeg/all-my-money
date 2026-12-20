@@ -90,4 +90,11 @@ regexes = [
   '''JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN''',
   '''mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So''',
   '''J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn''',
+  # Public Hyperliquid token IDs (src/tokens.js), from Unit's token-metadata page.
+  '''0x8f254b963e8468305d409b33aa137c67''',
+  '''0xe1edd30daaf5caac3fe63569e24748da''',
+  '''0x49b67c39f5566535de22b29b0e51e685''',
+  '''0x1c994ad3381d31c86c8c2d74ed89a365''',
+  '''0x6d1e7cde53ba9467b783cb7c530ce054''',
+  '''0x0d01dc56dcaaca66ad901c959b4011ec''',
 ]
