@@ -87,6 +87,7 @@ function alerts() {
 function render() {
   if (!S) return;
   alerts();
+  footer();
   const T = totals(), px = PX(), ch = S.prices.ch || {};
   $('#total').textContent = usd(T.total);
   $('#asof').textContent = S.prices.at ? 'Updated ' + new Date(S.prices.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : sources().length ? 'Waiting for live prices' : '';
@@ -368,6 +369,26 @@ document.addEventListener('input', (e) => {
 api.onState((s) => { S = s; render(); });
 api.getState().then((s) => { S = s; render(); });
 setInterval(render, 60e3);
+
+// The version, always at the bottom of the window, with the update state and its one button when there is one.
+function footer() {
+  const el = $('#foot');
+  if (!el || !S) return;
+  const u = S.update || { state: 'off' }, nv = esc(u.version || '');
+  const line = {
+    checking: 'Checking for updates\u2026',
+    current: 'Up to date',
+    downloading: 'Downloading version ' + nv + '\u2026',
+    ready: 'Version ' + nv + ' is ready',
+    error: "Couldn't check for updates"
+  }[u.state] || '';
+  const btn = u.state === 'ready' ? ' <button class="pri" data-act="update-install">Restart to update</button>'
+    : u.state === 'error' || u.state === 'current' || u.state === 'idle' ? ' <button class="lnk" data-act="update-check">Check for updates</button>' : '';
+  const key = JSON.stringify([S.version, u.state, u.version]);
+  if (el.dataset.key === key) return;
+  el.dataset.key = key;
+  el.innerHTML = 'All My Money ' + esc(S.version || '') + (line ? ' \u00b7 ' + line : '') + btn;
+}
 
 function alertMsg(t) { const el = document.querySelector('#updmsg'); if (el) el.textContent = t; }
 function updateCard() {

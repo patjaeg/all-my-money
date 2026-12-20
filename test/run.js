@@ -788,6 +788,15 @@ test('the app clears the certificate-check override and never resends Schwab\u20
   assert.ok(!re.test('https://api.coingecko.com/api/v3/simple/price'));
 });
 
+test('the window shows the app version and update state at the bottom', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'index.html'), 'utf8');
+  const js = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'app.js'), 'utf8');
+  assert.ok(/<footer id="foot"[^>]*>/.test(html) && html.indexOf('id="foot"') < html.indexOf('</main>'), 'footer inside the page');
+  assert.ok(/function render\(\) \{\n  if \(!S\) return;\n  alerts\(\);\n  footer\(\);/.test(js), 'drawn on every render');
+  assert.ok(js.includes("'All My Money ' + esc(S.version || '')"), 'version is escaped');
+  assert.ok(js.includes('data-act="update-install">Restart to update'), 'a ready update can be installed from the footer');
+});
+
 test('update-keys.json holds only Ed25519 public keys', () => {
   const nodeCrypto = require('crypto');
   const { keys } = require('../src/update-keys.json');
