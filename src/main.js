@@ -610,6 +610,9 @@ app.whenReady().then(() => {
   store = createStore(DEMO ? path.join(app.getPath('temp'), 'amm-demo') : app.getPath('userData'), crypt());
   data = DEMO ? demo.data() : store.load();
   if (!DEMO) removeOldSignInData();
+  // History written before 1.1.1 is wrong: 1.0.x priced an airdropped token in the millions and 1.1.0 left out
+  // Hyperliquid's tokens. Start the chart again from 1.1.1's first complete total. Done once.
+  if (!DEMO && data.snapsVersion !== 2) { data.snaps = {}; data.snapsVersion = 2; save(); }
   if (!DEMO) { try { netx.allowSolanaRpc(secret('solana.rpc')); } catch { /* an old non-https setting: ignored */ } }
   if (DEMO) px = demo.prices();
   else if (data.lastPrices && data.lastPrices.px) {

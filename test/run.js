@@ -608,6 +608,64 @@ test('the signing script refuses a key the app does not trust and checks its own
   assert.strictEqual(tool.parseKeys(JSON.stringify({ keys })).length, 2);
 });
 
+test('Hyperliquid prices are matched to their market by name, not position', () => {
+  const meta = [{ tokens: [{ name: 'USDC', index: 0 }, { name: 'HYPE', index: 150 }, { name: 'MAX', index: 500 }],
+    universe: [{ name: '@107', tokens: [150, 0], index: 107 }, { name: '@300', tokens: [500, 0], index: 300 }] },
+    [{ coin: '@300', midPx: '0.004', dayNtlVlm: '1200' }, { coin: '@107', midPx: '31.5', dayNtlVlm: '9e7' }]];
+  const px = crypto.hlSpotPrices(meta);
+  assert.strictEqual(px.HYPE, 31.5);
+  assert.strictEqual(px.MAX, 0.004);
+});
+
+test('Hyperliquid tokens count at the real price even when Hyperliquid quotes them differently', () => {
+  const h = [
+    { kind: 'crypto', sym: 'HYPE', qty: 100, price: 60, usd: 6000, cg: 'hyperliquid', pv: 2, key: 'hl:spot:HYPE', hlNative: true },
+    { kind: 'crypto', sym: 'HYPE', qty: 50, price: 60, usd: 3000, cg: 'hyperliquid', pv: 2, key: 'hl:staked', hlNative: true },
+    { kind: 'crypto', sym: 'UZEC', qty: 8, price: 400, usd: 3200, cg: 'zcash', pv: 2, key: 'hl:spot:UZEC', hlNative: true },
+    // The same check still catches a look-alike elsewhere.
+    { kind: 'crypto', sym: 'USDC', qty: 1000, price: 0.01, usd: 10, cg: 'usd-coin', pv: 2, key: 'Base:0xabc' }
+  ];
+  const S = [{ id: 'w', accounts: [{ cat: 'crypto', fromHoldings: true, holdings: h }] }];
+  const px = { hyperliquid: 30, zcash: 400, 'usd-coin': 1 };
+  const view = { hidden: [], include: [], px, liq: { hyperliquid: { vol: 2e8, mcap: 1e10 }, zcash: { vol: 9e7, mcap: 6e9 } } };
+  const t = Calc.totals(S, px, view);
+  assert.strictEqual(t.total, 150 * 30 + 8 * 400, 'HYPE (spot and staked) and UZEC count at CoinGecko prices: ' + t.total);
+  assert.deepStrictEqual(Calc.unpricedHoldings(S, px, view).map((u) => u.key), ['Base:0xabc']);
+});
+
+test('without a key, a network whose explorer fails is read from its public RPC node', async () => {
+  reset();
+  const A = '0x' + '5'.repeat(40);
+  const USDC_ARB = '0xaf88d065e77c8cc2239327c5edb3a432268e5831';
+  on((u) => u.includes('blockscout') || u.includes('optimism.io'), { __status: 503, body: {} });
+  on((u) => u === 'https://arbitrum-one-rpc.publicnode.com', (u, b) => b.map((c) => ({ jsonrpc: '2.0', id: c.id,
+    result: c.method === 'eth_getBalance' ? '0x' + (2n * 10n ** 18n).toString(16) : c.params[0].to === USDC_ARB ? '0x' + (12345678901n).toString(16) : '0x0' })));
+  on((u) => u.includes('publicnode.com'), (u, b) => b.map((c) => ({ jsonrpc: '2.0', id: c.id, result: '0x0' })));
+  const r = await crypto.evmNoKey(A);
+  const by = Object.fromEntries(r.holdings.map((x) => [x.key, x]));
+  assert.strictEqual(by['Arbitrum:native'].qty, 2);
+  assert.strictEqual(by['Arbitrum:native'].cg, 'ethereum');
+  assert.strictEqual(by['Arbitrum:' + USDC_ARB].qty, 12345.678901);
+  assert.strictEqual(by['Arbitrum:' + USDC_ARB].cg, 'usd-coin');
+  assert.deepStrictEqual(r.failed, ['Unichain:'], 'only the network with no RPC node here stays unread');
+  const rpcCalls = calls.filter((c) => c.url.includes('publicnode.com'));
+  assert.ok(rpcCalls.every((c) => c.body.every((x) => x.method === 'eth_getBalance' || (x.method === 'eth_call' && x.params[0].data.startsWith('0x70a08231')))));
+});
+
+test('the RPC nodes allow only coin and listed-token balances', () => {
+  const { check } = require('../src/net');
+  const U = 'https://ethereum-rpc.publicnode.com';
+  const A = '0x' + '5'.repeat(40);
+  const bal = (to, data) => ({ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{ to, data }, 'latest'] });
+  const USDC = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48';
+  assert.strictEqual(check(U, 'POST', [{ jsonrpc: '2.0', id: 0, method: 'eth_getBalance', params: [A, 'latest'] }, bal(USDC, '0x70a08231' + '0'.repeat(24) + '5'.repeat(40))]), '');
+  assert.ok(check(U, 'POST', [bal('0x' + '9'.repeat(40), '0x70a08231' + '0'.repeat(24) + '5'.repeat(40))]), 'an unlisted contract');
+  assert.ok(check(U, 'POST', [bal(USDC, '0xa9059cbb' + '0'.repeat(24) + '5'.repeat(40))]), 'any other function, such as transfer');
+  assert.ok(check(U, 'POST', [{ jsonrpc: '2.0', id: 1, method: 'eth_sendRawTransaction', params: ['0x00'] }]), 'sending a transaction');
+  assert.ok(check(U, 'POST', [{ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{ to: USDC, data: '0x70a08231' + '0'.repeat(24) + '5'.repeat(40), value: '0x1' }, 'latest'] }]), 'extra fields');
+  assert.ok(check('https://evil-rpc.publicnode.com', 'POST', [{ jsonrpc: '2.0', id: 0, method: 'eth_getBalance', params: [A, 'latest'] }]), 'another node');
+});
+
 test('update-keys.json holds only Ed25519 public keys', () => {
   const nodeCrypto = require('crypto');
   const { keys } = require('../src/update-keys.json');

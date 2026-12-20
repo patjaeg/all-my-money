@@ -39,6 +39,20 @@ const EVM = {
     '0x55d398326f99059ff775485246999027b3197955': 'tether'
   }
 };
+// Decimals of each listed contract, for reading balances straight from a network's public RPC node.
+// Most stablecoins use 6, but on BNB Chain USDC and USDT use 18. An entry with no decimals here is not read by RPC.
+const DECIMALS = {
+  Ethereum: { '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48': 6, '0xdac17f958d2ee523a2206206994597c13d831ec7': 6, '0x6b175474e89094c44da98b954eedeac495271d0f': 18, '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2': 18, '0x2260fac5e5542a773aa44fbcfedf7c193bc2c599': 8, '0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0': 18, '0xae7ab96520de3a18e5e111b5eaab095312d7fe84': 18, '0x4c9edd5852cd905f086c759e8383e09bff1e68b3': 18, '0x808507121b80c02388fad14726482e061b8da827': 18 },
+  Arbitrum: { '0xaf88d065e77c8cc2239327c5edb3a432268e5831': 6, '0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9': 6, '0x82af49447d8a07e3bd95bd0d56f35241523fbab1': 18, '0x912ce59144191c1204e64559fe8253a0e49e6548': 18, '0x0c880f6761f1af8d9aa9c466984b80dab9a8c9e8': 18 },
+  Base: { '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913': 6, '0x4200000000000000000000000000000000000006': 18 },
+  Optimism: { '0x0b2c639c533813f4aa9d7837caf62653d097ff85': 6, '0x4200000000000000000000000000000000000006': 18, '0x4200000000000000000000000000000000000042': 18 },
+  Polygon: { '0x3c499c542cef5e3811e1192ce70d8cc03d5c3359': 6 },
+  Avalanche: { '0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e': 6 },
+  'BNB Chain': { '0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d': 18, '0x55d398326f99059ff775485246999027b3197955': 18 }
+};
+// Display tickers for the listed contracts (the RPC read has no token names).
+const SYMBOL = { 'usd-coin': 'USDC', tether: 'USDT', dai: 'DAI', ethereum: 'WETH', bitcoin: 'WBTC', 'wrapped-steth': 'wstETH', 'staked-ether': 'stETH', 'ethena-usde': 'USDe', pendle: 'PENDLE', arbitrum: 'ARB', optimism: 'OP' };
+
 // Solana token mints -> CoinGecko id.
 const SOLANA = {
   EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: 'usd-coin',
@@ -54,4 +68,4 @@ const evmId = (chain, contract) => ((EVM[chain] || {})[String(contract || '').to
 const solId = (mint) => (Object.prototype.hasOwnProperty.call(SOLANA, mint) ? SOLANA[mint] : null);
 const nativeId = (sym) => NATIVE[String(sym || '').toUpperCase()] || null;
 
-module.exports = { EVM, SOLANA, NATIVE, evmId, solId, nativeId };
+module.exports = { EVM, DECIMALS, SYMBOL, SOLANA, NATIVE, evmId, solId, nativeId };

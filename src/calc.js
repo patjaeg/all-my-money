@@ -42,8 +42,10 @@
     const cg = legacy ? null : h.cg !== undefined ? h.cg : cgFor(h.sym);
     if (!cg) return { counts: included, included, reason: 'Not a widely traded coin, so there is no reliable price' };
     // The venue's own price must be close to the real coin's, or this is a look-alike.
+    // Hyperliquid's own spot tokens are the exception (hlNative): names are unique there, so a listed name can't be
+    // a copy, and the row is valued at CoinGecko's price anyway.
     const real = v.px && v.px[cg], own = Number(h.price);
-    if (real > 0 && own > 0 && (own / real < 0.8 || own / real > 1.25)) {
+    if (!h.hlNative && real > 0 && own > 0 && (own / real < 0.8 || own / real > 1.25)) {
       return { counts: included, included, reason: "Its price here doesn't match the real coin, so it may be a copy" };
     }
     if (STABLE[cg]) return { counts: true };

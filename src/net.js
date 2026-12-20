@@ -22,6 +22,14 @@ const http = { fetch: (...a) => globalThis.fetch(...a) };
    send a transaction even if a bug or a tampered setting asked it to. JSON-RPC hosts also have a method list. */
 const ADDR = '[A-Za-z0-9]{20,100}';
 const BLOCKSCOUT_PATH = new RegExp('^/api/v2/addresses/0x[0-9a-fA-F]{40}(/token-balances)?$');
+const { EVM } = require('./tokens');
+const LISTED = new Set(Object.values(EVM).flatMap((m) => Object.keys(m)));
+// eth_call is allowed only as balanceOf(an address) on a listed token contract.
+function rpcCallOk(c) {
+  if (c.method === 'eth_getBalance') return Array.isArray(c.params) && /^0x[0-9a-fA-F]{40}$/.test(String(c.params[0])) && c.params[1] === 'latest';
+  const p = Array.isArray(c.params) && c.params[0];
+  return !!p && c.params[1] === 'latest' && Object.keys(p).sort().join() === 'data,to' && LISTED.has(String(p.to)) && /^0x70a08231000000000000000000000000[0-9a-f]{40}$/.test(String(p.data));
+}
 const RULES = [
   // Schwab: sign-in tokens, account balances and positions, account nicknames. No orders, no transfers.
   { host: 'api.schwabapi.com', allow: [['POST', /^\/v1\/oauth\/token$/], ['GET', /^\/trader\/v1\/accounts$/], ['GET', /^\/trader\/v1\/userPreference$/]] },
@@ -32,6 +40,9 @@ const RULES = [
   { host: 'api.hyperliquid.xyz', allow: [['POST', /^\/info$/]] },
   { host: 'rpc.hyperliquid.xyz', allow: [['POST', /^\/evm$/]], rpc: ['eth_getBalance'] },
   { host: /^(eth|base|arbitrum|unichain)\.blockscout\.com$|^explorer\.optimism\.io$/, allow: [['GET', BLOCKSCOUT_PATH]] },
+  // Public RPC nodes, used without a key: a coin balance, and a token balance (balanceOf) for the listed contracts
+  // only. Every call is read-only; sending a transaction is not on the method list.
+  { host: /^(ethereum|arbitrum-one|base|optimism|polygon-bor|avalanche-c-chain|bsc)-rpc\.publicnode\.com$/, allow: [['POST', /^\/?$/]], rpc: ['eth_getBalance', 'eth_call'], callCheck: rpcCallOk },
   { host: 'api.g.alchemy.com', allow: [['POST', /^\/data\/v1\/[A-Za-z0-9_-]{1,100}\/assets\/tokens\/by-address$/]] },
   { host: 'api.mainnet-beta.solana.com', allow: [['POST', /^\/?$/]], rpc: ['getBalance', 'getTokenAccountsByOwner', 'getProgramAccounts'] },
   { host: 'lite-api.jup.ag', allow: [['GET', /^\/tokens\/v2\/search$/]] },
@@ -65,6 +76,7 @@ function check(url, method, json, hop = false) {
   if (rule.rpc) {
     const calls = Array.isArray(json) ? json : [json];
     if (!calls.length || !calls.every((c) => c && rule.rpc.includes(c.method))) return 'RPC method not allowed';
+    if (rule.callCheck && !calls.every((c) => rule.callCheck(c))) return 'RPC call not allowed';
   }
   return '';
 }
