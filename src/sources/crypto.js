@@ -570,8 +570,11 @@ async function polymarket(addr, known) {
         if (!/^[0-9A-Za-z:x]{1,100}$/.test(id)) throw new Error('Polymarket sent a position it couldn\u2019t read');
         const title = clean(String(x.title || '').slice(0, 60), 'a market') || 'a market', outcome = clean(String(x.outcome || '').slice(0, 20), '');
         // Shares anyone can send: a position with no shares ever bought and no cost was sent by someone else. It
-        // counts $0 until counted by hand (only when Polymarket reports both figures).
-        const cost = dec(x.entry_cost_usdc), bought = dec(x.total_size);
+        // counts $0 until counted by hand (only when Polymarket reports both figures). The v2 spec names them
+        // entry_cost_usdc and total_size; the older positions list calls them initialValue (or grossInitialValue)
+        // and totalBought, so either spelling is read.
+        const pick = (...v) => { for (const y of v) { const n = dec(y); if (n !== null) return n; } return null; };
+        const cost = pick(x.entry_cost_usdc, x.initialValue, x.grossInitialValue), bought = pick(x.total_size, x.totalBought);
         const gifted = cost === 0 && bought === 0;
         out.push({ kind: 'crypto', sym: 'POLYMARKET', name: 'Polymarket: ' + title + (outcome ? ' (' + outcome + ')' : '') + (status === 'REDEEMABLE' ? ', resolved, ready to cash in' : ''),
           qty: null, price: null, usd: value, chain: 'Polymarket', cg: null, key: 'poly:' + id, usdRow: true, pv: 2, ...(gifted ? { notCounted: 'Sent to this wallet, never bought, so it isn\u2019t counted' } : {}) });

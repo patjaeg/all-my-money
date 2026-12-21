@@ -921,13 +921,19 @@ test('Polymarket: shares that were sent to the wallet and never bought count $0 
   on((u) => u.includes('status=OPEN'), { data: [
     { asset: '1', title: 'Bought', current_size: 100, current_price: 0.5, current_value: 50, entry_cost_usdc: 40, total_size: 100 },
     { asset: '2', title: 'Sent', current_size: 10000, current_price: 0.9, current_value: 9000, entry_cost_usdc: 0, total_size: 0 },
-    { asset: '3', title: 'Older answer', current_size: 10, current_price: 0.5, current_value: 5 }] });
+    { asset: '3', title: 'Older answer', current_size: 10, current_price: 0.5, current_value: 5 },
+    // The same two cases with the older field names.
+    { asset: '4', title: 'Bought', size: 20, curPrice: 0.5, currentValue: 10, initialValue: 8, totalBought: 20 },
+    { asset: '5', title: 'Sent', size: 1000, curPrice: 0.5, currentValue: 500, initialValue: 0, totalBought: 0 },
+    { asset: '6', title: 'Sent', size: 100, curPrice: 0.5, currentValue: 50, grossInitialValue: 0, totalBought: 0 }] });
   on((u) => u.includes('status=REDEEMABLE'), { data: [] });
   const h = await crypto.polymarket(A);
   const S = [{ id: 'w', accounts: [{ cat: 'crypto', fromHoldings: true, holdings: h }] }];
-  assert.strictEqual(Calc.totals(S, {}, { hidden: [], include: [] }).total, 55);
-  assert.match(Calc.unpricedHoldings(S, {}, { hidden: [], include: [] })[0].reason, /never bought/);
-  assert.strictEqual(Calc.totals(S, {}, { hidden: [], include: ['poly:2'] }).total, 9055, 'can be counted by hand');
+  assert.strictEqual(Calc.totals(S, {}, { hidden: [], include: [] }).total, 65, 'bought ones count, with either spelling');
+  const U = Calc.unpricedHoldings(S, {}, { hidden: [], include: [] });
+  assert.deepStrictEqual(U.map((u) => u.key), ['poly:2', 'poly:5', 'poly:6'], 'sent ones are caught with either spelling');
+  assert.ok(U.every((u) => /never bought/.test(u.reason)));
+  assert.strictEqual(Calc.totals(S, {}, { hidden: [], include: ['poly:2'] }).total, 9065, 'can be counted by hand');
 });
 
 test('Polymarket: a proxy found once is used again without the profile lookup', async () => {
