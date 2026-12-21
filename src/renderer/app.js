@@ -201,9 +201,15 @@ function keepMenu() {
   if (h === drawn.get(m)) return;
   // Don't rebuild while a choice is open in the Counts as list; it is redrawn on the next refresh.
   if (document.activeElement && document.activeElement.tagName === 'SELECT' && m.contains(document.activeElement)) return;
-  const items = [...m.querySelectorAll('.mi, select')], at = items.indexOf(document.activeElement);
+  // Focus goes back to the same item, found by what it does (its data attributes), never by its position: a
+  // neighbour can be Remove. If that item is now greyed out or gone, focus rests on the menu itself.
+  const idOf = (el) => el && el.tagName + ':' + [...el.attributes].filter((a) => a.name.startsWith('data-')).map((a) => a.name + '=' + a.value).sort().join('&');
+  const had = m.contains(document.activeElement), was = had && document.activeElement !== m ? idOf(document.activeElement) : null;
   drawn.set(m, h); m.innerHTML = h;
-  if (at >= 0) { const again = [...m.querySelectorAll('.mi:not(:disabled), select')], i = Math.min(at, again.length - 1); (again[i] || again[0])?.focus(); }
+  if (had) {
+    const same = was && [...m.querySelectorAll('.mi, select')].find((el) => idOf(el) === was);
+    if (same && !same.disabled) same.focus(); else m.focus();
+  }
 }
 
 /* ---------- risk ---------- */
