@@ -746,6 +746,41 @@ test('a Pendle position counts $0 when its market is thin or not active, and can
   assert.strictEqual(Calc.totals(S, {}, { ...v, include: ['pendle:42161:' + GONE + ':pt'] }).total, 5000, 'Pat can count one by hand');
 });
 
+test('a matured Pendle PT that counted before keeps counting until redeemed; one that never counted stays $0', async () => {
+  const A = '0x' + '6'.repeat(40), M = '0x' + 'e'.repeat(40), G = '0x' + 'f'.repeat(40);
+  const positions = { positions: [{ chainId: 8453, openPositions: [{ marketId: '8453-' + M, pt: { valuation: 3100 } }, { marketId: '8453-' + G, pt: { valuation: 9000 } }] }] };
+  const routes = () => {
+    on((u) => u.includes('/dashboard/positions/database/'), positions);
+    on((u) => u.includes('/markets/all?isActive=true'), { markets: [] });
+    on((u) => u.includes('/markets/all?isActive=false'), { markets: [
+      { id: '8453-' + M, name: 'sDEMO', expiry: '2026-01-01T00:00:00.000Z' },
+      { id: '8453-' + G, name: 'FREE', expiry: '2026-01-01T00:00:00.000Z' }] });
+  };
+  // Last read: the first PT counted (active market); the second was never held.
+  const prev = [{ kind: 'crypto', key: 'pendle:8453:' + M + ':pt', usdRow: true, usd: 3050 }];
+  reset(); routes();
+  const h = await crypto.pendle(A, prev);
+  const mine = h.find((x) => x.key.includes(M)), gift = h.find((x) => x.key.includes(G));
+  assert.ok(mine.matured && !mine.notCounted && /matured Jan 1, 2026, ready to redeem/.test(mine.name));
+  assert.ok(gift.notCounted, 'a matured PT that never counted stays at $0');
+  const S = [{ id: 'w', accounts: [{ cat: 'crypto', fromHoldings: true, holdings: h }] }];
+  assert.strictEqual(Calc.totals(S, {}, { hidden: [], include: [] }).total, 3100);
+  // The next read still counts it (it is marked matured now).
+  reset(); routes();
+  const h2 = await crypto.pendle(A, h);
+  assert.ok(h2.find((x) => x.key.includes(M)).matured);
+  // A market that stopped being active before its expiry is not matured: $0 with the reason.
+  reset();
+  on((u) => u.includes('/dashboard/positions/database/'), positions);
+  on((u) => u.includes('/markets/all?isActive=true'), { markets: [] });
+  on((u) => u.includes('/markets/all?isActive=false'), { markets: [{ id: '8453-' + M, name: 'sDEMO', expiry: '2099-01-01T00:00:00.000Z' }] });
+  const h3 = await crypto.pendle(A, prev);
+  assert.ok(h3.find((x) => x.key.includes(M)).notCounted);
+  // Only the market that counted before is looked up among inactive markets.
+  const ask = calls.find((c) => c.url.includes('isActive=false'));
+  assert.ok(decodeURIComponent(ask.url).endsWith('ids=8453-' + M));
+});
+
 test('an answer from Pendle that is not a positions list fails the read instead of reading as no positions', async () => {
   const A = '0x' + '6'.repeat(40);
   for (const body of [{}, { positions: null }, { positions: 'down for maintenance' }, '<html>maintenance</html>', [{ chainId: 1 }], { positions: [null] }]) {
@@ -877,6 +912,22 @@ test('reads Polymarket positions from the proxy wallet, open and ready to cash i
   assert.strictEqual(h.filter((x) => x.usdRow)[1].name, 'Polymarket: a market (Yes)', 'a lure in a title is not shown');
   assert.match(h.filter((x) => x.usdRow)[2].name, /resolved, ready to cash in$/);
   assert.ok(h.every((x) => x.chain === 'Polymarket'));
+});
+
+test('Polymarket: shares that were sent to the wallet and never bought count $0 until counted by hand', async () => {
+  reset();
+  const A = '0x' + '8'.repeat(40);
+  on((u) => u.includes('/public-profile'), { __status: 404, body: {} });
+  on((u) => u.includes('status=OPEN'), { data: [
+    { asset: '1', title: 'Bought', current_size: 100, current_price: 0.5, current_value: 50, entry_cost_usdc: 40, total_size: 100 },
+    { asset: '2', title: 'Sent', current_size: 10000, current_price: 0.9, current_value: 9000, entry_cost_usdc: 0, total_size: 0 },
+    { asset: '3', title: 'Older answer', current_size: 10, current_price: 0.5, current_value: 5 }] });
+  on((u) => u.includes('status=REDEEMABLE'), { data: [] });
+  const h = await crypto.polymarket(A);
+  const S = [{ id: 'w', accounts: [{ cat: 'crypto', fromHoldings: true, holdings: h }] }];
+  assert.strictEqual(Calc.totals(S, {}, { hidden: [], include: [] }).total, 55);
+  assert.match(Calc.unpricedHoldings(S, {}, { hidden: [], include: [] })[0].reason, /never bought/);
+  assert.strictEqual(Calc.totals(S, {}, { hidden: [], include: ['poly:2'] }).total, 9055, 'can be counted by hand');
 });
 
 test('Polymarket: a proxy found once is used again without the profile lookup', async () => {
