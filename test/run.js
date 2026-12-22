@@ -936,6 +936,29 @@ test('Polymarket: shares that were sent to the wallet and never bought count $0 
   assert.strictEqual(Calc.totals(S, {}, { hidden: [], include: ['poly:2'] }).total, 9065, 'can be counted by hand');
 });
 
+test('Polymarket: a position the open and the ready-to-cash-in lists both return counts once', async () => {
+  reset();
+  const A = '0x' + '8'.repeat(40);
+  // As Polymarket answered on Dec 22, 2026: both status lists held the same two positions.
+  const both = { data: [
+    { token_id: '901', condition_id: '0xa1', title: 'One', outcome: 'Yes', current_size: 1000, current_price: 0.6, current_value: 600, redeemable: false, entry_cost_usdc: 500, total_size: 1000 },
+    { token_id: '902', condition_id: '0xa2', title: 'Two', outcome: 'No', current_size: 700, current_price: 1, current_value: 700, redeemable: true, entry_cost_usdc: 300, total_size: 700 }], pagination: { next_cursor: null } };
+  on((u) => u.includes('/public-profile'), { __status: 404, body: {} });
+  on((u) => u.includes('/v2/positions'), both);
+  const h = await crypto.polymarket(A);
+  assert.deepStrictEqual(h.map((x) => [x.key, x.usd]), [['poly:901', 600], ['poly:902', 700]]);
+  const S = [{ id: 'w', accounts: [{ cat: 'crypto', fromHoldings: true, holdings: h }] }];
+  assert.strictEqual(Calc.totals(S, {}, { hidden: [], include: [] }).total, 1300, 'not 2600');
+  assert.ok(!/ready to cash in/.test(h[0].name) && /ready to cash in/.test(h[1].name), 'from each position\u2019s own redeemable field');
+});
+
+test('Hyperliquid USDT0 and USDH are pinned by their live index and token ID', () => {
+  const { hlId } = require('../src/tokens');
+  assert.strictEqual(hlId(268, 'USDT0', '0x25faedc3f054130dbb4e4203aca63567'), 'tether');
+  assert.strictEqual(hlId(360, 'USDH', '0x54e00a5988577cb0b0c9ab0cb6ef7f4b'), 'usd-coin');
+  assert.strictEqual(hlId(999, 'USDT0', '0x' + 'ab'.repeat(16)), null, 'a look-alike USDT0 is not pinned');
+});
+
 test('Polymarket: a proxy found once is used again without the profile lookup', async () => {
   reset();
   const A = '0x' + '8'.repeat(40), P = '0x' + '9'.repeat(40);

@@ -553,6 +553,9 @@ async function polymarket(addr, known) {
       out.push({ ...h, name: 'Polymarket cash (' + h.sym + ')', chain: 'Polymarket', key: 'poly:cash:' + String(h.key).split(':').pop() });
     }
   }
+  // The two lists can overlap (on Dec 22, 2026 both answered with the same positions), so each position is
+  // counted once, by its outcome token. Whether it is ready to cash in comes from its own redeemable field.
+  const seen = new Set();
   for (const status of ['OPEN', 'REDEEMABLE']) {
     let cursor = '';
     for (let page = 0; ; page++) {
@@ -566,8 +569,11 @@ async function polymarket(addr, known) {
         if ([size, price, value].some((v) => v == null || Number.isNaN(v))) throw new Error('Polymarket sent a position it couldn\u2019t read');
         if (price < 0 || price > 1 || size < 0 || value < 0 || Math.abs(value - size * price) > Math.max(0.05, value * 0.02)) throw new Error('Polymarket sent a position whose value doesn\u2019t add up');
         if (value < 0.01) continue;
-        const id = String(x.asset ?? x.token_id ?? x.asset_id ?? ((x.condition_id ?? x.conditionId ?? '') + ':' + (x.outcome_index ?? x.outcomeIndex ?? x.outcome ?? '')));
+        const id = String(x.token_id ?? x.asset ?? x.asset_id ?? ((x.condition_id ?? x.conditionId ?? '') + ':' + (x.outcome_index ?? x.outcomeIndex ?? x.outcome ?? '')));
         if (!/^[0-9A-Za-z:x]{1,100}$/.test(id)) throw new Error('Polymarket sent a position it couldn\u2019t read');
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const ready = typeof x.redeemable === 'boolean' ? x.redeemable : status === 'REDEEMABLE';
         const title = clean(String(x.title || '').slice(0, 60), 'a market') || 'a market', outcome = clean(String(x.outcome || '').slice(0, 20), '');
         // Shares anyone can send: a position with no shares ever bought and no cost was sent by someone else. It
         // counts $0 until counted by hand (only when Polymarket reports both figures). The v2 spec names them
@@ -576,7 +582,7 @@ async function polymarket(addr, known) {
         const pick = (...v) => { for (const y of v) { const n = dec(y); if (n !== null) return n; } return null; };
         const cost = pick(x.entry_cost_usdc, x.initialValue, x.grossInitialValue), bought = pick(x.total_size, x.totalBought);
         const gifted = cost === 0 && bought === 0;
-        out.push({ kind: 'crypto', sym: 'POLYMARKET', name: 'Polymarket: ' + title + (outcome ? ' (' + outcome + ')' : '') + (status === 'REDEEMABLE' ? ', resolved, ready to cash in' : ''),
+        out.push({ kind: 'crypto', sym: 'POLYMARKET', name: 'Polymarket: ' + title + (outcome ? ' (' + outcome + ')' : '') + (ready ? ', resolved, ready to cash in' : ''),
           qty: null, price: null, usd: value, chain: 'Polymarket', cg: null, key: 'poly:' + id, usdRow: true, pv: 2, ...(gifted ? { notCounted: 'Sent to this wallet, never bought, so it isn\u2019t counted' } : {}) });
       }
       cursor = r && r.pagination && r.pagination.next_cursor;

@@ -98,4 +98,7 @@ regexes = [
   '''0x1c994ad3381d31c86c8c2d74ed89a365''',
   '''0x6d1e7cde53ba9467b783cb7c530ce054''',
   '''0x0d01dc56dcaaca66ad901c959b4011ec''',
+  # Hyperliquid's USDT0 and USDH token IDs (src/tokens.js), from its public spotMeta.
+  '''0x25faedc3f054130dbb4e4203aca63567''',
+  '''0x54e00a5988577cb0b0c9ab0cb6ef7f4b''',
 ]
