@@ -401,11 +401,14 @@ async function zcash(addr) {
 // its market as active with at least PENDLE_MIN_LIQUIDITY of liquidity; otherwise it is $0 with a reason (Pat
 // can still count it by hand). If either answer isn't what Pendle normally sends, the read fails and the last
 // values are kept.
+// A PT that has matured drops off the active list, but it is still worth its redemption value until it is
+// redeemed. So a PT keeps counting after its expiry if, and only if, the same position counted before (its market
+// was active with enough liquidity when last read): a matured PT someone sends later never counted, so it stays $0.
 const PENDLE_CHAINS = { 1: 'Ethereum', 10: 'Optimism', 56: 'BNB Chain', 146: 'Sonic', 5000: 'Mantle', 8453: 'Base', 42161: 'Arbitrum', 80094: 'Berachain', 999: 'HyperEVM' };
 const PENDLE_MIN_LIQUIDITY = 1e6;
 const PENDLE = 'https://api-v2.pendle.finance/core/v1';
 const pendleExpiry = (e) => { const d = new Date(e); return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }); };
-async function pendle(addr) {
+async function pendle(addr, prev = []) {
   const a = String(addr).toLowerCase();
   const r = await req(`${PENDLE}/dashboard/positions/database/${a}?filterUsd=0.1`);
   if (!r || !Array.isArray(r.positions)) throw new Error('Pendle sent something other than a positions list');
@@ -426,25 +429,42 @@ async function pendle(addr) {
   if (!found.length) return [];
   // Market details for every market held: name, expiry, liquidity. Only active markets come back.
   const ids = [...new Set(found.map((f) => f.chainId + '-' + f.market))];
-  const info = {};
-  for (let i = 0; i < ids.length; i += 20) {
-    const m = await req(`${PENDLE}/markets/all?isActive=true&ids=${encodeURIComponent(ids.slice(i, i + 20).join(','))}`);
-    const list = Array.isArray(m) ? m : m && Array.isArray(m.markets) ? m.markets : m && Array.isArray(m.results) ? m.results : null;
-    if (!list) throw new Error('Pendle sent something other than a market list');
-    for (const x of list) {
-      const id = String((x && (x.id || (x.chainId + '-' + x.address))) || '').toLowerCase();
-      if (id) info[id] = x;
+  const marketList = async (active, list) => {
+    const out = {};
+    for (let i = 0; i < list.length; i += 20) {
+      const m = await req(`${PENDLE}/markets/all?isActive=${active}&ids=${encodeURIComponent(list.slice(i, i + 20).join(','))}`);
+      const L = Array.isArray(m) ? m : m && Array.isArray(m.markets) ? m.markets : m && Array.isArray(m.results) ? m.results : null;
+      if (!L) throw new Error('Pendle sent something other than a market list');
+      for (const x of L) {
+        const id = String((x && (x.id || (x.chainId + '-' + x.address))) || '').toLowerCase();
+        if (id) out[id] = x;
+      }
     }
-  }
+    return out;
+  };
+  const info = await marketList(true, ids);
+  // A PT that counted last time and whose market is no longer active: look up its expiry among inactive markets.
+  const counted = new Set((prev || []).filter((h) => h && /^pendle:/.test(String(h.key)) && !h.notCounted).map((h) => String(h.key)));
+  const keyOf = (f) => 'pendle:' + f.chainId + ':' + f.market + ':' + f.kind;
+  const recheck = [...new Set(found.filter((f) => f.kind === 'pt' && !info[f.chainId + '-' + f.market] && (counted.has(keyOf(f)) || (prev || []).some((h) => h && h.key === keyOf(f) && h.matured))).map((f) => f.chainId + '-' + f.market))];
+  const old = recheck.length ? await marketList(false, recheck) : {};
   return found.map((f) => {
     const id = f.chainId + '-' + f.market;
     const m = info[id];
     const chain = PENDLE_CHAINS[f.chainId] || 'network ' + f.chainId;
     const liq = m ? num((m.details && m.details.liquidity) ?? (m.liquidity && m.liquidity.usd)) : 0;
     const title = m && m.name ? clean(String(m.name).slice(0, 40), 'a market') + (m.expiry && pendleExpiry(m.expiry) ? ', expires ' + pendleExpiry(m.expiry) : '') : 'market ' + f.market.slice(0, 6) + '\u2026' + f.market.slice(-4);
+    const o = old[id], exp = o && Date.parse(o.expiry);
+    const key = keyOf(f), wasMatured = (prev || []).some((h) => h && h.key === key && h.matured && !h.notCounted);
+    // Matured and counted before: counts at Pendle's value until redeemed.
+    if (!m && o && f.kind === 'pt' && Number.isFinite(exp) && exp <= Date.now() && (counted.has(key) || wasMatured)) {
+      const t = clean(String(o.name || '').slice(0, 40), 'a market') || 'a market';
+      return { kind: 'crypto', sym: 'PENDLE-PT', name: 'Pendle PT ' + t + ', matured ' + pendleExpiry(o.expiry) + ', ready to redeem (' + chain + ')', qty: null, price: null, usd: f.usd,
+        chain: 'Pendle', cg: null, key, usdRow: true, pv: 2, matured: true };
+    }
     const notCounted = !m ? 'Pendle doesn\u2019t list this market as active' : liq < PENDLE_MIN_LIQUIDITY ? 'Thinly traded: about $' + Math.round(liq).toLocaleString('en-US') + ' of liquidity in its Pendle market' : '';
     return { kind: 'crypto', sym: 'PENDLE-' + f.label, name: 'Pendle ' + f.label + ' ' + title + ' (' + chain + ')', qty: null, price: null, usd: f.usd,
-      chain: 'Pendle', cg: null, key: 'pendle:' + f.chainId + ':' + f.market + ':' + f.kind, usdRow: true, pv: 2, ...(notCounted ? { notCounted } : {}) };
+      chain: 'Pendle', cg: null, key, usdRow: true, pv: 2, ...(notCounted ? { notCounted } : {}) };
   });
 }
 
@@ -533,6 +553,9 @@ async function polymarket(addr, known) {
       out.push({ ...h, name: 'Polymarket cash (' + h.sym + ')', chain: 'Polymarket', key: 'poly:cash:' + String(h.key).split(':').pop() });
     }
   }
+  // The two lists can overlap (on Dec 22, 2026 both answered with the same positions), so each position is
+  // counted once, by its outcome token. Whether it is ready to cash in comes from its own redeemable field.
+  const seen = new Set();
   for (const status of ['OPEN', 'REDEEMABLE']) {
     let cursor = '';
     for (let page = 0; ; page++) {
@@ -546,11 +569,21 @@ async function polymarket(addr, known) {
         if ([size, price, value].some((v) => v == null || Number.isNaN(v))) throw new Error('Polymarket sent a position it couldn\u2019t read');
         if (price < 0 || price > 1 || size < 0 || value < 0 || Math.abs(value - size * price) > Math.max(0.05, value * 0.02)) throw new Error('Polymarket sent a position whose value doesn\u2019t add up');
         if (value < 0.01) continue;
-        const id = String(x.asset ?? x.token_id ?? x.asset_id ?? ((x.condition_id ?? x.conditionId ?? '') + ':' + (x.outcome_index ?? x.outcomeIndex ?? x.outcome ?? '')));
+        const id = String(x.token_id ?? x.asset ?? x.asset_id ?? ((x.condition_id ?? x.conditionId ?? '') + ':' + (x.outcome_index ?? x.outcomeIndex ?? x.outcome ?? '')));
         if (!/^[0-9A-Za-z:x]{1,100}$/.test(id)) throw new Error('Polymarket sent a position it couldn\u2019t read');
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const ready = typeof x.redeemable === 'boolean' ? x.redeemable : status === 'REDEEMABLE';
         const title = clean(String(x.title || '').slice(0, 60), 'a market') || 'a market', outcome = clean(String(x.outcome || '').slice(0, 20), '');
-        out.push({ kind: 'crypto', sym: 'POLYMARKET', name: 'Polymarket: ' + title + (outcome ? ' (' + outcome + ')' : '') + (status === 'REDEEMABLE' ? ', resolved, ready to cash in' : ''),
-          qty: null, price: null, usd: value, chain: 'Polymarket', cg: null, key: 'poly:' + id, usdRow: true, pv: 2 });
+        // Shares anyone can send: a position with no shares ever bought and no cost was sent by someone else. It
+        // counts $0 until counted by hand (only when Polymarket reports both figures). The v2 spec names them
+        // entry_cost_usdc and total_size; the older positions list calls them initialValue (or grossInitialValue)
+        // and totalBought, so either spelling is read.
+        const pick = (...v) => { for (const y of v) { const n = dec(y); if (n !== null) return n; } return null; };
+        const cost = pick(x.entry_cost_usdc, x.initialValue, x.grossInitialValue), bought = pick(x.total_size, x.totalBought);
+        const gifted = cost === 0 && bought === 0;
+        out.push({ kind: 'crypto', sym: 'POLYMARKET', name: 'Polymarket: ' + title + (outcome ? ' (' + outcome + ')' : '') + (ready ? ', resolved, ready to cash in' : ''),
+          qty: null, price: null, usd: value, chain: 'Polymarket', cg: null, key: 'poly:' + id, usdRow: true, pv: 2, ...(gifted ? { notCounted: 'Sent to this wallet, never bought, so it isn\u2019t counted' } : {}) });
       }
       cursor = r && r.pagination && r.pagination.next_cursor;
       if (!cursor || !list.length) break;
@@ -576,7 +609,7 @@ async function readWallet(src, opts = {}) {
           return { holdings: [], warn: ['Ethereum networks'], failed: all };
         }),
         hyperliquid(addr).then((h) => ({ holdings: [...h], warn: h.warn || [], failed: h.failed || [] })).catch((e) => ({ holdings: [], warn: ['Hyperliquid'], failed: ['hl:'], why: { Hyperliquid: reason(e) } })),
-        pendle(addr).then((h) => ({ holdings: h, warn: [] })).catch((e) => ({ holdings: [], warn: ['Pendle'], failed: ['pendle:'], why: { Pendle: reason(e) } })),
+        pendle(addr, ((src.accounts || [])[0] || {}).holdings || []).then((h) => ({ holdings: h, warn: [] })).catch((e) => ({ holdings: [], warn: ['Pendle'], failed: ['pendle:'], why: { Pendle: reason(e) } })),
         lighter(addr).then((h) => ({ holdings: h, warn: [] })).catch((e) => ({ holdings: [], warn: ['Lighter'], failed: ['lighter:'], why: { Lighter: reason(e) } })),
         polymarket(addr, src.polyProxy).then((h) => ({ holdings: [...h], warn: [], polyProxy: h.proxy })).catch((e) => ({ holdings: [], warn: ['Polymarket'], failed: ['poly:'], why: { Polymarket: reason(e) } })),
         opts.alchemyKey ? Promise.resolve({ holdings: [], warn: [] }) : hyperEvmNative(addr).then((h) => ({ holdings: h, warn: [] })).catch((e) => ({ holdings: [], warn: ['HyperEVM'], failed: ['hyperevm:'], why: { HyperEVM: reason(e) } }))

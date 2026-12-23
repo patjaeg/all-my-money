@@ -184,12 +184,32 @@ function render() {
 
 // A redraw can replace the button an open ⋯ menu belongs to. The menu stays open and follows the new button, so a
 // sync or the minute's refresh never closes it (only a click elsewhere, Esc, scrolling or resizing does).
+// Its contents are rebuilt from the new state too (for example Sync now is greyed out while a sync runs), keeping
+// keyboard focus on the same item.
 function keepMenu() {
-  if ($('#menu').hidden || !menuFor || document.contains(menuFor)) return;
-  const d = menuFor.dataset;
-  const sel = d.hmenu ? `[data-hmenu="${CSS.escape(d.hmenu)}"]` : `[data-menu="${CSS.escape(d.menu || '')}"]` + (d.acc ? `[data-acc="${CSS.escape(d.acc)}"]` : ':not([data-acc])');
-  const nb = document.querySelector(sel);
-  if (nb) menuFor = nb; else closeMenu();
+  const m = $('#menu');
+  if (m.hidden || !menuFor) return;
+  if (!document.contains(menuFor)) {
+    const d = menuFor.dataset;
+    const sel = d.hmenu ? `[data-hmenu="${CSS.escape(d.hmenu)}"]` : `[data-menu="${CSS.escape(d.menu || '')}"]` + (d.acc ? `[data-acc="${CSS.escape(d.acc)}"]` : ':not([data-acc])');
+    const nb = document.querySelector(sel);
+    if (!nb) return closeMenu();
+    menuFor = nb;
+  }
+  const h = menuHtml(menuFor);
+  if (!h) return closeMenu();
+  if (h === drawn.get(m)) return;
+  // Don't rebuild while a choice is open in the Counts as list; it is redrawn on the next refresh.
+  if (document.activeElement && document.activeElement.tagName === 'SELECT' && m.contains(document.activeElement)) return;
+  // Focus goes back to the same item, found by what it does (its data attributes), never by its position: a
+  // neighbour can be Remove. If that item is now greyed out or gone, focus rests on the menu itself.
+  const idOf = (el) => el && el.tagName + ':' + [...el.attributes].filter((a) => a.name.startsWith('data-')).map((a) => a.name + '=' + a.value).sort().join('&');
+  const had = m.contains(document.activeElement), was = had && document.activeElement !== m ? idOf(document.activeElement) : null;
+  drawn.set(m, h); m.innerHTML = h;
+  if (had) {
+    const same = was && [...m.querySelectorAll('.mi, select')].find((el) => idOf(el) === was);
+    if (same && !same.disabled) same.focus(); else m.focus();
+  }
 }
 
 /* ---------- risk ---------- */
@@ -493,8 +513,9 @@ function renderAccounts(T) {
 
 /* ---------- the ⋯ menu ---------- */
 let menuFor = null;
-function openMenu(btn) {
-  const s = sources().find((x) => x.id === btn.dataset.menu); if (!s) return;
+function menuHtml(btn) {
+  if (btn.dataset.hmenu) { const sym = btn.dataset.hmenu; return `<div class="mh">${esc(DEFI_NAME[sym] || sym)}</div><button class="mi" role="menuitem" data-hide="${esc(sym)}">Hide from totals and lists</button>`; }
+  const s = sources().find((x) => x.id === btn.dataset.menu); if (!s) return '';
   const a = btn.dataset.acc ? (s.accounts || []).find((x) => x.id === btn.dataset.acc) : null;
   const st = S.status[s.id] || {};
   const mi = (attrs, t, cls = '') => `<button class="mi ${cls}" role="menuitem" ${attrs}>${t}</button>`;
@@ -508,22 +529,21 @@ function openMenu(btn) {
   if (s.kind === 'manual') h += mi(`data-edit="${esc(s.id)}"`, 'Update balance');
   if (s.kind === 'wallet') h += mi(`data-edit="${esc(s.id)}"`, s.chain === 'zcash-shielded' ? 'Update amount' : 'Rename');
   h += '<div class="msep"></div>' + mi(`data-del="${esc(s.id)}"`, confirmDel === s.id ? 'Press again to remove' : s.kind === 'wallet' || s.kind === 'manual' ? 'Remove' : 'Remove connection', 'danger');
-  const m = $('#menu'); m.innerHTML = h; m.hidden = false; menuFor = btn;
-  const r = btn.getBoundingClientRect(), mw = m.offsetWidth, mh = m.offsetHeight;
+  return h;
+}
+function placeMenu(btn) {
+  const m = $('#menu'), r = btn.getBoundingClientRect(), mw = m.offsetWidth, mh = m.offsetHeight;
   m.style.left = Math.max(8, Math.min(r.right - mw, innerWidth - mw - 8)) + 'px';
   m.style.top = (r.bottom + 4 + mh > innerHeight - 8 ? Math.max(8, r.top - mh - 4) : r.bottom + 4) + 'px';
+}
+function openMenu(btn) {
+  const h = menuHtml(btn); if (!h) return;
+  const m = $('#menu'); drawn.set(m, h); m.innerHTML = h; m.hidden = false; menuFor = btn;
+  placeMenu(btn);
   m.querySelector('.mi, select')?.focus();
 }
-function openHoldMenu(btn) {
-  const sym = btn.dataset.hmenu, m = $('#menu');
-  m.innerHTML = `<div class="mh">${esc(DEFI_NAME[sym] || sym)}</div><button class="mi" role="menuitem" data-hide="${esc(sym)}">Hide from totals and lists</button>`;
-  m.hidden = false; menuFor = btn;
-  const r = btn.getBoundingClientRect(), mw = m.offsetWidth, mh = m.offsetHeight;
-  m.style.left = Math.max(8, Math.min(r.right - mw, innerWidth - mw - 8)) + 'px';
-  m.style.top = (r.bottom + 4 + mh > innerHeight - 8 ? Math.max(8, r.top - mh - 4) : r.bottom + 4) + 'px';
-  m.querySelector('.mi').focus();
-}
-function closeMenu() { const m = $('#menu'); if (!m.hidden) { m.hidden = true; m.innerHTML = ''; if (menuFor && document.contains(menuFor)) menuFor.focus(); menuFor = null; } }
+const openHoldMenu = openMenu;
+function closeMenu() { const m = $('#menu'); if (!m.hidden) { m.hidden = true; m.innerHTML = ''; drawn.delete(m); if (menuFor && document.contains(menuFor)) menuFor.focus(); menuFor = null; } }
 
 /* ---------- add account ---------- */
 const TYPES = [
@@ -720,7 +740,7 @@ document.addEventListener('click', async (e) => {
   if (b.id === 'fCancel' || b.id === 'fClose') return closeForm();
   if (b.id === 'syncAll') { b.disabled = true; b.querySelector('span').textContent = 'Syncing\u2026'; await api.syncAll(); b.disabled = false; b.querySelector('span').textContent = 'Sync'; return; }
   if (d.menu) { if (menuFor === b) return closeMenu(); closeMenu(); return openMenu(b); }
-  if (d.hmenu) { if (menuFor === b) return closeMenu(); closeMenu(); return openHoldMenu(b); }
+  if (d.hmenu) { if (menuFor === b) return closeMenu(); closeMenu(); return openMenu(b); }
   if (d.rw) { riskWin = d.rw; return render(); }
   if (d.r) { range = d.r; hoverT = null; document.querySelectorAll('#range button').forEach((x) => x.classList.toggle('on', x === b)); return render(); }
   if (d.f) { hfilter = d.f; return render(); }

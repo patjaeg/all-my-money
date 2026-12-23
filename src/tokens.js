@@ -64,7 +64,10 @@ const HL = [
   { name: 'UBTC', tokenId: '0x8f254b963e8468305d409b33aa137c67', cg: 'bitcoin' },
   { name: 'UETH', tokenId: '0xe1edd30daaf5caac3fe63569e24748da', cg: 'ethereum' },
   { name: 'USOL', tokenId: '0x49b67c39f5566535de22b29b0e51e685', cg: 'solana' },
-  { name: 'UZEC', tokenId: '0x1c994ad3381d31c86c8c2d74ed89a365', cg: 'zcash' }
+  { name: 'UZEC', tokenId: '0x1c994ad3381d31c86c8c2d74ed89a365', cg: 'zcash' },
+  // Stablecoins, pinned by index and token ID as Hyperliquid's live spotMeta listed them on Dec 22, 2026.
+  { name: 'USDT0', index: 268, tokenId: '0x25faedc3f054130dbb4e4203aca63567', cg: 'tether' },
+  { name: 'USDH', index: 360, tokenId: '0x54e00a5988577cb0b0c9ab0cb6ef7f4b', cg: 'usd-coin' }
 ];
 
 // Solana token mints -> CoinGecko id.

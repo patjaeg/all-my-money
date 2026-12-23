@@ -345,3 +345,5 @@ td.one{max-width:220px}
 .divleg{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--text-2);margin-top:12px}
 .divleg .ramp{width:180px;height:10px;border-radius:5px;background:linear-gradient(90deg,var(--div-neg),var(--div-mid),var(--div-pos))}
 .holdtable td:last-child{overflow:visible;padding:0 6px 0 0}
+
+.menu:focus{outline:0}
